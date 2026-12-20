@@ -1,0 +1,13 @@
+{
+  "name": "clawd-pet",
+  "displayName": "Clawd Desktop Pet",
+  "version": "1.0.0",
+  "description": "Minimal native desktop pet for Google Antigravity featuring one-shot pull-out/stow laptop animations, steady typing loop, 16-direction gaze tracking, hover wave, click jump, edge lurk, and optional Claude Code spinner chip.",
+  "author": {
+    "name": "Clawd Pet Kit"
+  },
+  "suggestedPrompts": [
+    "Launch Clawd desktop pet",
+    "Check Clawd pet health status"
+  ]
+}
