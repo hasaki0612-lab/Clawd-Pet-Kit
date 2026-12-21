@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT-0
-// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.2).
+// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.4).
 // Architecture (zero-jitter, zero-clobber):
 // - Registers a 0-height invisible anchor marker inside `conversation.input.overlay` (`.overlayAnchor`
 //   at top=0 of `[data-composer-card]`), so Clawd NEVER adds children, height, overflow, or scrollbars
@@ -160,7 +160,7 @@ window.__ModuleLoader__.load({
     }
 
     function readLegacySessionStatus(snapshot, sessionId) {
-      const out = { runningCount: 0, pending: false, failed: false, completed: false, compacting: false };
+      const out = { runningCount: 0, curRunning: false, pending: false, pendingKind: '', failed: false, completed: false, compacting: false };
       if (!snapshot) return out;
       const records = [];
       if (typeof snapshot.entries === 'function') {
@@ -174,8 +174,15 @@ window.__ModuleLoader__.load({
         if (!rec || typeof rec !== 'object') continue;
         if (rec.running) out.runningCount++;
         if (sessionId && String(key) === String(sessionId)) {
+          if (rec.running) out.curRunning = true;
           if (rec.compacting || rec.phase === 'compacting' || rec.status === 'compacting') out.compacting = true;
-          if (rec.pendingInteraction) out.pending = true;
+          if (rec.pendingInteraction) {
+            out.pending = true;
+            const pi = rec.pendingInteraction;
+            if (typeof pi === 'object' && pi.kind) out.pendingKind = String(pi.kind);
+            else if (typeof pi === 'string') out.pendingKind = pi;
+            else out.pendingKind = 'waiting';
+          }
           if (rec.completionFailed) out.failed = true;
           if (rec.completionUnread && !rec.completionFailed) out.completed = true;
         }
@@ -249,24 +256,61 @@ window.__ModuleLoader__.load({
 
       function computeTrackMetrics(anchorEl) {
         if (!anchorEl) {
-          return { visible: false, rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0 }, minX: 0, maxX: 0, homeX: 0, topY: 0 };
+          return { visible: false, takeover: false, takeoverKind: '', rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0 }, minX: 0, maxX: 0, homeX: 0, topY: 0 };
         }
-        const rect = anchorEl.getBoundingClientRect();
+        let rect = anchorEl.getBoundingClientRect();
         let vis = rect.width > 60 && rect.top > 20 && rect.top <= window.innerHeight + 24;
+        let takeover = false;
+        let takeoverKind = '';
         if (vis && anchorEl.parentElement && typeof window.getComputedStyle === 'function') {
           try {
             const cs = window.getComputedStyle(anchorEl.parentElement);
             if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') vis = false;
           } catch (e) {}
         }
-        const cornerInset = placement === 'shell-overlay' ? 14 : 24;
+        // When DSH elects ApprovalPanel / QuestionComposer / PlanReviewPanel in `conversation.composer`,
+        // DSH sets `display: none` on `[data-chain-overlay-fallback="conversation.composer"]` (hiding InputBar).
+        // Seamlessly perch Clawd directly on the active takeover card's top rim instead of vanishing!
+        if (!vis && placement !== 'shell-overlay') {
+          const seat = anchorEl.closest ? anchorEl.closest('[data-composer-seat]') : null;
+          if (seat) {
+            let card = null;
+            const appr = seat.querySelector('[data-approval-key]');
+            const plan = !appr ? seat.querySelector('[data-plan-review-key]') : null;
+            const ques = (!appr && !plan) ? seat.querySelector('[data-question-key]') : null;
+            if (appr) { card = appr.firstElementChild || appr; takeoverKind = 'approval'; }
+            else if (plan) { card = plan.firstElementChild || plan; takeoverKind = 'plan-review'; }
+            else if (ques) { card = ques.firstElementChild || ques; takeoverKind = 'question'; }
+            if (!card) {
+              const compSlot = seat.querySelector('[data-slot="conversation.composer"]');
+              if (compSlot) {
+                for (let i = 0; i < compSlot.children.length; i++) {
+                  const ch = compSlot.children[i];
+                  if (ch.hasAttribute && ch.hasAttribute('data-chain-overlay-fallback')) continue;
+                  const inner = ch.firstElementChild || ch;
+                  const cr = inner.getBoundingClientRect();
+                  if (cr.width > 120 && cr.height > 24) { card = inner; takeoverKind = 'waiting'; break; }
+                }
+              }
+            }
+            if (card) {
+              const cr = card.getBoundingClientRect();
+              if (cr.width > 60 && cr.top > 20 && cr.top <= window.innerHeight + 24) {
+                rect = cr;
+                vis = true;
+                takeover = true;
+              }
+            }
+          }
+        }
+        const cornerInset = placement === 'shell-overlay' ? 14 : (takeover ? 22 : 24);
         const minLocalX = Math.round(cornerInset - 14 * scale);
         const maxLocalX = Math.max(minLocalX, Math.round(rect.width - (cornerInset + 2) - 30 * scale));
         const minX = rect.left + minLocalX;
         const maxX = rect.left + maxLocalX;
         const rimY = placement === 'shell-overlay' ? rect.bottom : rect.top;
         const topY = Math.round(rimY - FEET_Y * scale + 1);
-        return { visible: vis, rect, minX, maxX, homeX: maxX, topY };
+        return { visible: vis, takeover, takeoverKind, rect, minX, maxX, homeX: maxX, topY };
       }
 
       return function ClawdPetView(props) {
@@ -274,10 +318,8 @@ window.__ModuleLoader__.load({
         const useSessionsHook = props && typeof props.useSessions === 'function' ? props.useSessions : null;
         const useSessionHook = props && typeof props.useSession === 'function' ? props.useSession : null;
         const usePendingHook = props && typeof props.useSessionPendingInteraction === 'function' ? props.useSessionPendingInteraction : null;
+        const useStatusHook = props && typeof props.useSessionStatus === 'function' ? props.useSessionStatus : null;
         const useTrajectoryHook = props && typeof props.useTrajectory === 'function' ? props.useTrajectory : null;
-        const useLegacyHook = (!useSessionsHook && !useSessionHook && props && typeof props.useSessionStatus === 'function')
-          ? props.useSessionStatus
-          : null;
 
         const sessionsKey = useSessionsHook ? useSessionsHook((s) => {
           if (!s || !s.byId) return '0||0';
@@ -303,10 +345,19 @@ window.__ModuleLoader__.load({
           return run + '|' + fail;
         }) : null;
 
-        const pendingCurrent = usePendingHook ? usePendingHook((m) => {
-          if (!m || typeof m.has !== 'function' || !activeSid) return false;
-          return m.has(activeSid);
-        }) : false;
+        // DSH 0.1.6-alpha.1 provides `useSessionPendingInteraction`; DSH 0.3.0-rc.4+ provides `useSessionStatus`.
+        const directPendingKind = usePendingHook ? usePendingHook((m) => {
+          if (!m || !activeSid) return '';
+          let item = null;
+          if (typeof m.get === 'function') item = m.get(activeSid);
+          else if (typeof m.has === 'function' && m.has(activeSid)) item = { kind: 'waiting' };
+          return item ? String(item.kind || 'waiting') : '';
+        }) : '';
+
+        const statusKey = useStatusHook ? useStatusHook((snap) => {
+          const stSnap = readLegacySessionStatus(snap, activeSid);
+          return stSnap.runningCount + '|' + (stSnap.curRunning ? 1 : 0) + '|' + (stSnap.pendingKind || (stSnap.pending ? 'waiting' : '')) + '|' + (stSnap.failed ? 1 : 0) + '|' + (stSnap.completed ? 1 : 0) + '|' + (stSnap.compacting ? 1 : 0);
+        }) : null;
 
         const compactingCurrent = useTrajectoryHook ? useTrajectoryHook((t) => {
           if (!t || !Array.isArray(t.requests)) return false;
@@ -317,12 +368,10 @@ window.__ModuleLoader__.load({
           return false;
         }) : false;
 
-        const legacySnapshot = useLegacyHook ? useLegacyHook((s) => s) : null;
-
         let runningCount = Number(sessParts[0]) || 0;
         let curRunning = false;
         let failed = false;
-        let pending = Boolean(pendingCurrent);
+        let pendingKind = directPendingKind || '';
         let compacting = Boolean(compactingCurrent);
         let completedFlag = sessParts[2] === '1';
 
@@ -333,15 +382,19 @@ window.__ModuleLoader__.load({
           if (curRunning && runningCount === 0) runningCount = 1;
         } else if (useSessionsHook && activeSid) {
           curRunning = runningCount > 0;
-        } else if (legacySnapshot) {
-          const leg = readLegacySessionStatus(legacySnapshot, activeSid);
-          runningCount = leg.runningCount;
-          curRunning = leg.runningCount > 0;
-          pending = leg.pending;
-          failed = leg.failed;
-          completedFlag = leg.completed;
-          compacting = leg.compacting;
         }
+
+        if (statusKey) {
+          const sp = statusKey.split('|');
+          const stRunCount = Number(sp[0]) || 0;
+          if (stRunCount > runningCount) runningCount = stRunCount;
+          if (sp[1] === '1') curRunning = true;
+          if (!pendingKind && sp[2]) pendingKind = sp[2];
+          if (sp[3] === '1') failed = true;
+          if (sp[4] === '1') completedFlag = true;
+          if (sp[5] === '1') compacting = true;
+        }
+        const pending = Boolean(pendingKind);
 
         const anchorRef = React.useRef(null);
         const initialProp = shared.activeProp || 'none';
@@ -350,6 +403,9 @@ window.__ModuleLoader__.load({
           curRunning: curRunning,
           lastSid: activeSid,
           pending: pending,
+          hookPending: pending,
+          pendingKind: pendingKind || '',
+          domTakeover: false,
           failed: failed,
           completed: false,
           completedTimer: null,
@@ -485,11 +541,14 @@ window.__ModuleLoader__.load({
           st.runningCount = runningCount;
           st.curRunning = curRunning;
           st.lastSid = activeSid;
-          st.pending = pending;
+          st.hookPending = pending;
+          if (pendingKind) st.pendingKind = pendingKind;
+          else if (!st.domTakeover) st.pendingKind = '';
+          st.pending = Boolean(pending || st.domTakeover);
           st.failed = failed;
           st.compacting = compacting;
 
-          if (runningCount > 0 || compacting || pending || failed) {
+          if (runningCount > 0 || compacting || st.pending || failed) {
             st.wantIdleHeadphones = false;
             st.isSnoozing = false;
             st.idleTicks = 0;
@@ -506,12 +565,12 @@ window.__ModuleLoader__.load({
               st.completed = false;
               reconcile(st, false);
             }, 2600);
-          } else if (completedFlag && !failed && !pending) {
+          } else if (completedFlag && !failed && !st.pending) {
             st.completed = true;
           }
 
           reconcile(st, prevCount === 0 && runningCount > 0 && st.activeProp === 'none');
-        }, [runningCount, curRunning, activeSid, pending, failed, completedFlag, compacting]);
+        }, [runningCount, curRunning, activeSid, pending, pendingKind, failed, completedFlag, compacting]);
 
         // Imperative document.body fixed overlay -> 100% immune to React re-render clobber & .scrollBody reflow!
         React.useEffect(() => {
@@ -657,7 +716,8 @@ window.__ModuleLoader__.load({
               chip.style.opacity = '1';
             } else if (st.pending) {
               applyChipTheme('amber');
-              chipLabel.textContent = '\u25AA Waiting';
+              const pk = st.pendingKind || '';
+              chipLabel.textContent = pk === 'approval' ? '? Approval' : pk === 'plan-review' ? '? Plan' : pk === 'question' ? '? Question' : '? Waiting';
               chip.style.opacity = '1';
             } else if (st.failed) {
               applyChipTheme('red');
@@ -695,6 +755,20 @@ window.__ModuleLoader__.load({
           function applyActorPos() {
             const st = stRef.current;
             const tm = getTrackMetrics();
+            // Sync DOM takeover card presence (ApprovalPanel / QuestionComposer / PlanReviewPanel) as reliable backup!
+            const nextDomTakeover = Boolean(tm.takeover);
+            if (nextDomTakeover !== st.domTakeover) {
+              st.domTakeover = nextDomTakeover;
+              if (nextDomTakeover && tm.takeoverKind && !st.pendingKind) st.pendingKind = tm.takeoverKind;
+              if (!nextDomTakeover && !st.hookPending) st.pendingKind = '';
+              const nextPending = Boolean(st.hookPending || st.domTakeover);
+              if (nextPending !== st.pending) {
+                st.pending = nextPending;
+                if (nextPending) { st.wantIdleHeadphones = false; st.isSnoozing = false; }
+                reconcile(st, false);
+                updateChipUi();
+              }
+            }
             const activeAir = Boolean(st.dragging || st.flight || st.dragPointerId >= 0);
             const shouldShow = activeAir || tm.visible;
             if (shouldShow !== lastOverlayVis) {
