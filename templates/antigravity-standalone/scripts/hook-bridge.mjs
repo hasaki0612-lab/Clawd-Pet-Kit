@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT-0
-// Official-contract Antigravity hook bridge for Clawd Standalone Pet v2.0.1 (localhost:47831).
+// Official-contract Antigravity hook bridge for Clawd Standalone Pet v2.1.0 (localhost:47831).
 // Reads Antigravity camelCase protojson payloads (hookEventName, conversationId, toolCall.name,
 // terminationReason, lastUserInput) with snake_case fallback, and always emits valid protojson
 // on stdout so Antigravity never logs hook deserialization warnings.
@@ -47,29 +47,29 @@ function mapHookToState(payload) {
     if (userInput.startsWith('/compact') && Number(payload.invocationNum || 0) === 0) {
       return { state: 'compacting', label: 'Compacting…', session_id: sessionId };
     }
-    return { state: 'running', label: 'Clauding…', session_id: sessionId };
+    return { state: 'running', label: '', session_id: sessionId };
   }
   if (ev === 'pretooluse') {
     if (toolLower.includes('ask_question')) {
-      return { state: 'needs_input', label: 'Waiting for input', session_id: sessionId };
+      return { state: 'needs_input', label: 'Waiting', session_id: sessionId };
     }
     if (toolLower.includes('compact')) {
       return { state: 'compacting', label: 'Compacting…', session_id: sessionId };
     }
-    return { state: 'running', label: tool ? `${tool}` : 'Tinkering…', session_id: sessionId };
+    return { state: 'running', label: '', session_id: sessionId };
   }
   if (ev === 'posttooluse') {
-    if (err) return { state: 'blocked', label: 'Tool error', session_id: sessionId };
-    return { state: 'running', label: 'Percolating…', session_id: sessionId };
+    if (err) return { state: 'blocked', label: 'Error', session_id: sessionId };
+    return { state: 'running', label: '', session_id: sessionId };
   }
   if (ev === 'postinvocation') {
     // PostInvocation fires after each model/tool step mid-turn; keep laptop out unless errored.
-    if (err) return { state: 'blocked', label: 'Step error', session_id: sessionId };
-    return { state: 'running', label: 'Clauding…', session_id: sessionId };
+    if (err) return { state: 'blocked', label: 'Error', session_id: sessionId };
+    return { state: 'running', label: '', session_id: sessionId };
   }
   if (ev === 'stop') {
     if (err || termReason === 'ERROR') {
-      return { state: 'blocked', label: 'Turn failed', session_id: sessionId };
+      return { state: 'blocked', label: 'Error', session_id: sessionId };
     }
     if (termReason === 'USER_CANCELED') {
       return { state: 'idle', label: '', session_id: sessionId };

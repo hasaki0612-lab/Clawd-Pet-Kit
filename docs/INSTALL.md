@@ -23,14 +23,14 @@ Google Antigravity 目前没有官方原生宠物导入入口，仓库提供两�
   ```powershell
   Expand-Archive packs/clawd-antigravity-standalone-plugin.zip "$env:USERPROFILE\.gemini\config\plugins\clawd-pet" -Force
   cd "$env:USERPROFILE\.gemini\config\plugins\clawd-pet"
-  .\build.ps1 -Launch
+  powershell -ExecutionPolicy Bypass -File .\build.ps1 -Launch
   ```
 - **macOS 安装**：
   ```bash
   unzip -o packs/clawd-antigravity-standalone-plugin.zip -d ~/.gemini/config/plugins/clawd-pet
   cd ~/.gemini/config/plugins/clawd-pet && chmod +x build.sh && ./build.sh --launch
   ```
-- **验证**：访问 `http://127.0.0.1:47831/health` 返回 `{"ok":true,"pet":"clawd","version":"2.0.2",...}`；显隐快捷键 `Win + Alt + C`（Windows）/ `⌥ + ⌘ + C`（macOS）。
+- **验证**：访问 `http://127.0.0.1:47831/health` 返回 `{"ok":true,"pet":"clawd","version":"2.1.0",...}`；显隐快捷键 `Win + Alt + C`（Windows）/ `⌥ + ⌘ + C`（macOS）。
 - **卸载**：右键 Clawd → **Quit Clawd**，删除 `~/.gemini/config/plugins/clawd-pet` 即可。
 
 ### 方案 B：Wlaeg 社区宠物资源包（`packs/clawd-antigravity-wlaeg-v3.zip`）

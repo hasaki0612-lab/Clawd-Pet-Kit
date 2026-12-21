@@ -22,6 +22,8 @@ $args = @(
   "/r:$wpfDir\PresentationCore.dll",
   "/r:$wpfDir\PresentationFramework.dll",
   "/r:$wpfDir\WindowsBase.dll",
+  "/r:$wpfDir\UIAutomationClient.dll",
+  "/r:$wpfDir\UIAutomationTypes.dll",
   "/r:System.Xaml.dll",
   $src
 )

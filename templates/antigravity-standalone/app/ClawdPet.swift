@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT-0
-// Clawd Standalone Desktop Pet v2.0.1 for Google Antigravity (macOS 12+, AppKit, swiftc).
+// Clawd Standalone Desktop Pet v2.1.0 for Google Antigravity (macOS 12+, AppKit, swiftc).
 // - Default home: top-right corner of Antigravity's centered input-box rim (read-only CGWindowListCopyWindowInfo;
 //   zero injection), strolling strictly inside input-box left/right bounds and auto-returning home.
 // - Interactive view: left-click jump, double-click ^ ^ cheer, drag & release return (hold Shift+Drag to
@@ -86,6 +86,15 @@ final class ClawdPetController: NSObject {
     var propBeatPending = false
     var dragging = false
     var suspendedWork = false
+    var flightMode = "" // "" | "freefall" | "hop" | "parachute" | "jetpack" | "wings"
+    var flX: CGFloat = 0
+    var flY: CGFloat = 0
+    var flVx: CGFloat = 0
+    var flVy: CGFloat = 0
+    var flT: CGFloat = 0
+    var flDur: CGFloat = 0.22
+    var highFlightCount = 0
+    var lowFlightCount = 0
 
     var animPhase = "cloud_ride"
     var nextPhase = "idle"
@@ -165,12 +174,74 @@ final class ClawdPetController: NSObject {
         if cloudActive {
             let t = min(1.0, cloudProgress)
             let ease = 1.0 - pow(1.0 - t, 3.0)
-            let x = (home.x - 120) + 120 * ease
-            let y = (home.y + 42) - 42 * ease + sin(t * .pi * 2.5) * (1.0 - t) * 7.0
+            let x = (home.x - 180) + 180 * ease
+            let y = (home.y + 110) - 110 * ease + sin(t * .pi * 3.0) * (1.0 - t) * 5.0
             window.setFrameOrigin(NSPoint(x: round(x), y: round(y)))
             return
         }
+        if !flightMode.isEmpty {
+            let dt: CGFloat = 0.016
+            flT += dt
+            if flightMode == "freefall" {
+                flVy -= 1040 * dt
+                flVx *= pow(0.28, dt)
+                flX += flVx * dt
+                flY += flVy * dt
+                window.setFrameOrigin(NSPoint(x: round(flX), y: round(flY)))
+                if flT >= flDur {
+                    let strictlyHigh = flY > home.y + 58
+                    if strictlyHigh {
+                        let hi = ["parachute", "wings", "jetpack"]
+                        flightMode = hi[highFlightCount % 3]; highFlightCount += 1
+                    } else {
+                        let lo = ["jetpack", "wings"]
+                        flightMode = lo[lowFlightCount % 2]; lowFlightCount += 1
+                    }
+                    flT = 0; animPhase = flightMode; frameIdx = 0
+                }
+                return
+            }
+            if flightMode == "parachute" {
+                flVy += (-86 - flVy) * min(1.0, dt * 7.5)
+                if flVy > -24 { flVy = -24 }
+                let targetVx = max(-125, min(125, (home.x - flX) * 1.4)) + sin(flT * 3.6) * 24
+                flVx += (targetVx - flVx) * min(1.0, dt * 4.6)
+                flX += flVx * dt; flY += flVy * dt
+                window.setFrameOrigin(NSPoint(x: round(flX), y: round(flY)))
+                if flY <= home.y { finishFlight(landAnim: "parachute_land", home: home) }
+                return
+            }
+            if flightMode == "jetpack" || flightMode == "wings" {
+                let isJet = (flightMode == "jetpack")
+                let overY = home.y + (isJet ? 44 : 30)
+                let distH = hypot(home.x - flX, home.y - flY)
+                let ty = distH < 48 ? home.y : overY
+                let ax = max(-860, min(860, (home.x - flX) * (isJet ? 6.8 : 5.4) - flVx * (isJet ? 4.4 : 4.0)))
+                let ay = max(-860, min(860, (ty - flY) * (isJet ? 7.8 : 6.0) - flVy * (isJet ? 4.8 : 4.2)))
+                flVx = max(-340, min(340, flVx + ax * dt))
+                flVy = max(-340, min(340, flVy + ay * dt))
+                flX += flVx * dt; flY += flVy * dt
+                window.setFrameOrigin(NSPoint(x: round(flX), y: round(flY)))
+                if distH < 18 || flT > 3.2 {
+                    finishFlight(landAnim: isJet ? "jetpack_land" : "ta_da", home: home)
+                }
+                return
+            }
+        }
         window.setFrameOrigin(home)
+    }
+
+    func finishFlight(landAnim: String, home: NSPoint) {
+        flightMode = ""
+        window.setFrameOrigin(home)
+        animPhase = landAnim; nextPhase = "idle"; frameIdx = 0
+        if suspendedWork {
+            suspendedWork = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
+                self?.reconcileProp(); self?.updateChip()
+            }
+        }
+        updateChip()
     }
 
     func loadStrips() {
@@ -265,6 +336,7 @@ final class ClawdPetController: NSObject {
 
     func beginDrag() {
         cloudActive = false
+        flightMode = ""
         dragging = true
         if compacting || !activeSessions.isEmpty || agentState == "needs_input" || agentState == "blocked" {
             suspendedWork = true
@@ -282,21 +354,22 @@ final class ClawdPetController: NSObject {
             if feetY >= agy.minY + 24 && feetY <= agy.maxY - 60 {
                 inputRimBottomOffset = round(feetY - agy.minY)
             }
-        }
-        let home = computeHomeOrigin()
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.28
-            window.animator().setFrameOrigin(home)
-        }) { [weak self] in
-            guard let self = self else { return }
-            self.animPhase = "land_dust"; self.nextPhase = "idle"; self.frameIdx = 0
-            if self.suspendedWork {
-                self.suspendedWork = false
+            window.setFrameOrigin(computeHomeOrigin())
+            animPhase = "idle"; frameIdx = 0
+            if suspendedWork {
+                suspendedWork = false
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
                     self?.reconcileProp(); self?.updateChip()
                 }
             }
+            return
         }
+        flX = window.frame.origin.x
+        flY = window.frame.origin.y
+        flVx = 0; flVy = 0; flT = 0; flDur = 0.21
+        flightMode = "freefall"
+        animPhase = "freefall"; nextPhase = "idle"; frameIdx = 0
+        updateChip()
     }
 
     func positionChip(lift: CGFloat) {
@@ -311,10 +384,10 @@ final class ClawdPetController: NSObject {
         Timer.scheduledTimer(withTimeInterval: 0.095, repeats: true) { [weak self] _ in
             self?.step()
         }
-        Timer.scheduledTimer(withTimeInterval: 0.032, repeats: true) { [weak self] _ in
+        Timer.scheduledTimer(withTimeInterval: 0.016, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             if self.cloudActive {
-                self.cloudProgress += 0.024
+                self.cloudProgress += 0.010
                 if self.cloudProgress >= 1.0 {
                     self.cloudActive = false
                     self.animPhase = "cloud_hop"
@@ -535,7 +608,7 @@ final class ClawdPetController: NSObject {
                 let n = read(cfd, &buf, buf.count)
                 let req = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
                 if req.contains("GET /health") {
-                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.2\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
+                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.1.0\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
                     let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
                     _ = resp.withCString { write(cfd, $0, strlen($0)) }
                 } else if req.contains("POST /state") {
