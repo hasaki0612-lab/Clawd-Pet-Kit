@@ -38,13 +38,6 @@
         ]
       }
     ],
-    "PreCompact": [
-      {
-        "type": "command",
-        "command": "node ./scripts/hook-bridge.mjs",
-        "timeout": 3
-      }
-    ],
     "PostInvocation": [
       {
         "type": "command",

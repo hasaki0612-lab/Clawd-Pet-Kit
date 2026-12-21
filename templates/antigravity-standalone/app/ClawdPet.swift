@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT-0
-// Clawd Standalone Desktop Pet v2.0.0 for Google Antigravity (macOS 12+, AppKit, swiftc).
-// - Default home: top-right corner of Antigravity's input-box rim (read-only CGWindowListCopyWindowInfo;
+// Clawd Standalone Desktop Pet v2.0.1 for Google Antigravity (macOS 12+, AppKit, swiftc).
+// - Default home: top-right corner of Antigravity's centered input-box rim (read-only CGWindowListCopyWindowInfo;
 //   zero injection), strolling strictly inside input-box left/right bounds and auto-returning home.
+// - Interactive view: left-click jump, double-click ^ ^ cheer, drag & release return (hold Shift+Drag to
+//   calibrate rim height), and right-click menu (Peek-a-Boo, Previews, Anchor toggle, Quit).
 // - Supports all 39 48x44 v3 animations: startup cloud-riding entrance (original pixel tween), one-shot
 //   pull-out/stow laptop, multi-session 3-ball juggling (2+ active sessions), 0.3s context-cleanup broom
 //   or headphones transitions, idle headphones chill, and aligned soft-pastel pixel status chip.
@@ -9,8 +11,54 @@ import AppKit
 import CoreGraphics
 import Foundation
 
+final class ClawdInteractiveView: NSView {
+    weak var controller: ClawdPetController?
+    private var dragStartScreen = NSPoint.zero
+    private var dragStartOrigin = NSPoint.zero
+    private var dragged = false
+
+    override func mouseDown(with event: NSEvent) {
+        dragged = false
+        dragStartScreen = NSEvent.mouseLocation
+        dragStartOrigin = window?.frame.origin ?? .zero
+        if event.clickCount >= 2 {
+            controller?.handleDoubleClick()
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let cur = NSEvent.mouseLocation
+        let dx = cur.x - dragStartScreen.x
+        let dy = cur.y - dragStartScreen.y
+        if !dragged && hypot(dx, dy) > 5 {
+            dragged = true
+            controller?.beginDrag()
+        }
+        if dragged {
+            window?.setFrameOrigin(NSPoint(x: round(dragStartOrigin.x + dx), y: round(dragStartOrigin.y + dy)))
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if dragged {
+            dragged = false
+            let shift = event.modifierFlags.contains(.shift)
+            controller?.endDrag(shiftCalibrate: shift)
+        } else if event.clickCount == 1 {
+            controller?.handleSingleClick()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = controller?.buildContextMenu() {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
+    }
+}
+
 final class ClawdPetController: NSObject {
     let window: NSWindow
+    let rootView = ClawdInteractiveView()
     let imageView = NSImageView()
     let chipBg = NSView()
     let chipLabel = NSTextField(labelWithString: "")
@@ -36,6 +84,8 @@ final class ClawdPetController: NSObject {
     var wantIdleHeadphones = false
     var activeProp = "none"
     var propBeatPending = false
+    var dragging = false
+    var suspendedWork = false
 
     var animPhase = "cloud_ride"
     var nextPhase = "idle"
@@ -91,11 +141,14 @@ final class ClawdPetController: NSObject {
         let sw = gridW * scale
         let sprLeft = (winW - sw) * 0.5
         if anchorMode == "input-rim", let agy = findAntigravityFrame() {
-            let sideW: CGFloat = agy.width > 840 ? 250 : 28
-            let trackLeft = agy.minX + sideW + 24
-            let trackRight = agy.maxX - 36
-            let minX = round(trackLeft + 14 - sprLeft - 11 * scale)
-            let maxX = max(minX, round(trackRight - 10 - sprLeft - 39 * scale))
+            let sideW: CGFloat = agy.width > 840 ? 250 : 20
+            let paneLeft = agy.minX + sideW
+            let paneW = max(220, agy.maxX - paneLeft)
+            let compW = min(paneW - 48, 820)
+            let trackLeft = paneLeft + (paneW - compW) * 0.5
+            let trackRight = trackLeft + compW
+            let minX = round(trackLeft + 22 - sprLeft - 14 * scale)
+            let maxX = max(minX, round(trackRight - 24 - sprLeft - 30 * scale))
             let x = round(minX + (maxX - minX) * relX)
             let y = round(agy.minY + inputRimBottomOffset - 8 * scale)
             return NSPoint(x: x, y: y)
@@ -107,6 +160,7 @@ final class ClawdPetController: NSObject {
     }
 
     func syncAnchorToAntigravity() {
+        if dragging { return }
         let home = computeHomeOrigin()
         if cloudActive {
             let t = min(1.0, cloudProgress)
@@ -150,7 +204,8 @@ final class ClawdPetController: NSObject {
     }
 
     func setupViews() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: winW, height: winH))
+        rootView.frame = NSRect(x: 0, y: 0, width: winW, height: winH)
+        rootView.controller = self
         let sw = gridW * scale, sh = gridH * scale
         imageView.frame = NSRect(x: round((winW - sw) / 2), y: 0, width: sw, height: sh)
         imageView.imageScaling = .scaleAxesIndependently
@@ -167,17 +222,86 @@ final class ClawdPetController: NSObject {
         chipLabel.textColor = NSColor(calibratedRed: 0.773, green: 0.420, blue: 0.306, alpha: 1.0)
         chipBg.addSubview(chipLabel)
 
-        root.addSubview(imageView)
-        root.addSubview(chipBg)
-        window.contentView = root
+        rootView.addSubview(imageView)
+        rootView.addSubview(chipBg)
+        window.contentView = rootView
         window.orderFrontRegardless()
         positionChip(lift: 0)
     }
 
+    func buildContextMenu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Peek-a-Boo (Rim Duck)", action: #selector(menuDuck), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Replay Cloud Entrance", action: #selector(menuCloud), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Preview: Laptop Typing", action: #selector(menuWork), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Preview: Multi-Project Juggle", action: #selector(menuJuggle), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Preview: Context Cleanup", action: #selector(menuCompact), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Set Idle", action: #selector(menuIdle), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        let anchorTitle = anchorMode == "input-rim" ? "Switch to Desktop Dock" : "Anchor to Antigravity Input Rim"
+        menu.addItem(withTitle: anchorTitle, action: #selector(menuToggleAnchor), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit Clawd", action: #selector(menuQuit), keyEquivalent: "").target = self
+        return menu
+    }
+
+    @objc func menuDuck() { if activeProp == "none" { animPhase = "rim_duck"; nextPhase = "idle"; frameIdx = 0 } }
+    @objc func menuCloud() { cloudActive = true; cloudProgress = 0; animPhase = "cloud_ride"; frameIdx = 0 }
+    @objc func menuWork() { activeSessions.removeAll(); applyState("running", label: "Clauding…", sessionId: "demo-1") }
+    @objc func menuJuggle() { activeSessions["demo-1"] = Date(); applyState("running", label: "Juggling…", sessionId: "demo-2") }
+    @objc func menuCompact() { applyState("compacting", label: "Compacting…", sessionId: "demo-1") }
+    @objc func menuIdle() { activeSessions.removeAll(); compacting = false; applyState("idle", label: "", sessionId: "demo-1") }
+    @objc func menuToggleAnchor() { anchorMode = (anchorMode == "input-rim") ? "dock" : "input-rim"; syncAnchorToAntigravity() }
+    @objc func menuQuit() { NSApplication.shared.terminate(nil) }
+
+    func handleSingleClick() {
+        if activeProp == "none" && !cloudActive { animPhase = "jump"; nextPhase = "idle"; frameIdx = 0 }
+    }
+
+    func handleDoubleClick() {
+        if activeProp == "none" && !cloudActive { animPhase = "ready"; nextPhase = "idle"; frameIdx = 0 }
+    }
+
+    func beginDrag() {
+        dragging = true
+        if compacting || !activeSessions.isEmpty || agentState == "needs_input" || agentState == "blocked" {
+            suspendedWork = true
+        }
+        activeProp = "none"
+        animPhase = "drag_dangle"
+        frameIdx = 0
+        updateChip()
+    }
+
+    func endDrag(shiftCalibrate: Bool) {
+        dragging = false
+        if shiftCalibrate && anchorMode == "input-rim", let agy = findAntigravityFrame() {
+            let feetY = window.frame.minY + 8 * scale
+            if feetY >= agy.minY + 24 && feetY <= agy.maxY - 60 {
+                inputRimBottomOffset = round(feetY - agy.minY)
+            }
+        }
+        let home = computeHomeOrigin()
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.28
+            window.animator().setFrameOrigin(home)
+        }) { [weak self] in
+            guard let self = self else { return }
+            self.animPhase = "land_dust"; self.nextPhase = "idle"; self.frameIdx = 0
+            if self.suspendedWork {
+                self.suspendedWork = false
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
+                    self?.reconcileProp(); self?.updateChip()
+                }
+            }
+        }
+    }
+
     func positionChip(lift: CGFloat) {
         let textW = max(72, min(190, chipLabel.intrinsicContentSize.width + 16))
-        let centerX = round(winW * 0.5 - 2.0 * scale) // dead-center on torso x=22!
-        let baseY = round(22.0 * scale + 11.0 + lift) // snug 11px above head top!
+        let centerX = round(winW * 0.5 - 2.0 * scale)
+        let baseY = round(22.0 * scale + 11.0 + lift)
         chipBg.frame = NSRect(x: round(centerX - textW * 0.5), y: baseY, width: textW, height: 22)
         chipLabel.frame = NSRect(x: 4, y: 2, width: textW - 8, height: 18)
     }
@@ -254,7 +378,7 @@ final class ClawdPetController: NSObject {
     }
 
     func reconcileProp() {
-        if cloudActive { return }
+        if cloudActive || dragging { return }
         let want = desiredProp()
         if activeProp == want {
             if want == "none" && animPhase != bareAnim() { animPhase = bareAnim(); frameIdx = 0 }
@@ -279,7 +403,7 @@ final class ClawdPetController: NSObject {
     }
 
     func updateChip() {
-        if cloudActive { chipBg.isHidden = true; return }
+        if cloudActive || dragging { chipBg.isHidden = true; return }
         if compacting {
             chipLabel.stringValue = "\(spinner[spinIdx % spinner.count]) Compacting…"
             chipBg.isHidden = false
@@ -345,11 +469,11 @@ final class ClawdPetController: NSObject {
             if frameIdx >= arr.count {
                 animPhase = propLoop(activeProp); frameIdx = 0; typingCycles = 0
             }
-        } else if animPhase == "cloud_hop" {
+        } else if animPhase == "cloud_hop" || animPhase == "jump" || animPhase == "land_dust" || animPhase == "rim_duck" {
             imageView.image = arr[shownIdx]
             frameIdx += 1
             if frameIdx >= arr.count {
-                animPhase = "idle"; frameIdx = 0
+                animPhase = bareAnim(); frameIdx = 0
                 reconcileProp(); updateChip()
             }
         } else if animPhase == "typing" {
@@ -410,7 +534,7 @@ final class ClawdPetController: NSObject {
                 let n = read(cfd, &buf, buf.count)
                 let req = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
                 if req.contains("GET /health") {
-                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.0\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
+                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.1\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
                     let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
                     _ = resp.withCString { write(cfd, $0, strlen($0)) }
                 } else if req.contains("POST /state") {

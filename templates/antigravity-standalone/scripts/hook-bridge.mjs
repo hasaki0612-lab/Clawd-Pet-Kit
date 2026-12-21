@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT-0
-// Minimal Antigravity hook bridge for Clawd Standalone Pet v2.0 (localhost:47831).
-// Forwards session_id for multi-session juggling and maps context compaction events cleanly.
+// Official-contract Antigravity hook bridge for Clawd Standalone Pet v2.0.1 (localhost:47831).
+// Reads Antigravity camelCase protojson payloads (hookEventName, conversationId, toolCall.name,
+// terminationReason, lastUserInput) with snake_case fallback, and always emits valid protojson
+// on stdout so Antigravity never logs hook deserialization warnings.
 import http from 'node:http';
 
 const PORT = Number(process.env.CLAWD_PET_PORT || 47831);
@@ -12,29 +14,42 @@ function readStdin() {
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => { data += chunk; });
     process.stdin.on('end', () => resolve(data));
-    setTimeout(() => resolve(data), 1200);
+    setTimeout(() => resolve(data), 1000);
   });
 }
 
+function getEventName(payload) {
+  return String(
+    payload.hookEventName || payload.hook_event_name || payload.event || ''
+  ).trim();
+}
+
 function mapHookToState(payload) {
-  const ev = String(payload.hook_event_name || payload.event || '').toLowerCase();
-  const tool = String(payload.tool_name || payload.tool || '');
+  const ev = getEventName(payload).toLowerCase();
+  const tool = String(
+    (payload.toolCall && payload.toolCall.name)
+    || payload.tool_name
+    || payload.tool
+    || ''
+  );
   const toolLower = tool.toLowerCase();
+  const userInput = String(payload.lastUserInput || '').trim().toLowerCase();
   const err = Boolean(payload.error || payload.is_error || payload.blocked);
+  const termReason = String(payload.terminationReason || '').toUpperCase();
   const sessionId = String(
-    payload.session_id || payload.conversation_id || payload.sessionId || payload.thread_id || 'default'
+    payload.conversationId || payload.session_id || payload.conversation_id || payload.sessionId || 'default'
   ).slice(0, 64);
 
-  if (ev.includes('compact')) {
-    return { state: 'compacting', label: 'Compacting…', session_id: sessionId };
-  }
-  if (ev.includes('sessionstart')) {
+  if (ev === 'sessionstart') {
     return { state: 'idle', label: '', session_id: sessionId };
   }
-  if (ev.includes('preinvocation')) {
+  if (ev === 'preinvocation') {
+    if (userInput.startsWith('/compact') && Number(payload.invocationNum || 0) === 0) {
+      return { state: 'compacting', label: 'Compacting…', session_id: sessionId };
+    }
     return { state: 'running', label: 'Clauding…', session_id: sessionId };
   }
-  if (ev.includes('pretooluse')) {
+  if (ev === 'pretooluse') {
     if (toolLower.includes('ask_question')) {
       return { state: 'needs_input', label: 'Waiting for input', session_id: sessionId };
     }
@@ -43,19 +58,35 @@ function mapHookToState(payload) {
     }
     return { state: 'running', label: tool ? `${tool}` : 'Tinkering…', session_id: sessionId };
   }
-  if (ev.includes('posttooluse')) {
+  if (ev === 'posttooluse') {
     if (err) return { state: 'blocked', label: 'Tool error', session_id: sessionId };
     return { state: 'running', label: 'Percolating…', session_id: sessionId };
   }
-  if (ev.includes('postinvocation')) {
-    return err
-      ? { state: 'blocked', label: 'Turn failed', session_id: sessionId }
-      : { state: 'ready', label: 'Done', session_id: sessionId };
+  if (ev === 'postinvocation') {
+    // PostInvocation fires after each model/tool step mid-turn; keep laptop out unless errored.
+    if (err) return { state: 'blocked', label: 'Step error', session_id: sessionId };
+    return { state: 'running', label: 'Clauding…', session_id: sessionId };
   }
-  if (ev.includes('stop')) {
-    return { state: 'idle', label: '', session_id: sessionId };
+  if (ev === 'stop') {
+    if (err || termReason === 'ERROR') {
+      return { state: 'blocked', label: 'Turn failed', session_id: sessionId };
+    }
+    if (termReason === 'USER_CANCELED') {
+      return { state: 'idle', label: '', session_id: sessionId };
+    }
+    return { state: 'ready', label: 'Done', session_id: sessionId };
+  }
+  if (ev.includes('compact')) {
+    return { state: 'compacting', label: 'Compacting…', session_id: sessionId };
   }
   return null;
+}
+
+function stdoutResponseFor(payload) {
+  const ev = getEventName(payload).toLowerCase();
+  if (ev === 'pretooluse') return '{"decision":"allow"}\n';
+  if (ev === 'stop') return '{"decision":"allow"}\n';
+  return '{}\n';
 }
 
 function postState(body) {
@@ -70,7 +101,7 @@ function postState(body) {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(raw),
       },
-      timeout: 800,
+      timeout: 700,
     }, (res) => {
       res.resume();
       res.on('end', resolve);
@@ -92,6 +123,9 @@ async function main() {
   if (mapped) {
     await postState(mapped);
   }
+  process.stdout.write(stdoutResponseFor(payload));
 }
 
-main().catch(() => {});
+main().catch(() => {
+  try { process.stdout.write('{}\n'); } catch {}
+});

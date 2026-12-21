@@ -1,13 +1,15 @@
 {
   "name": "clawd-pet",
   "displayName": "Clawd Desktop Pet",
-  "version": "2.0.0",
-  "description": "Minimal native desktop pet for Google Antigravity perched at the input-box top-right edge: startup cloud-riding entrance (original pixel tween), one-shot pull-out/stow laptop, multi-session 3-ball juggling, 0.3s context-cleanup broom/headphones, idle headphones chill, tightened Newtonian drag physics (short hops, parachute, twin jetpack, aviator-goggle wings), rim peek-a-boo, and aligned soft-pastel pixel status bar.",
+  "version": "2.0.1",
+  "description": "Minimal native desktop pet for Google Antigravity perched at the input-box top-right edge: startup cloud-riding entrance (original pixel tween), one-shot pull-out/stow laptop, multi-session 3-ball juggling, 0.3s context-cleanup broom/headphones, idle headphones chill, tightened Newtonian drag physics, rim peek-a-boo, and aligned pixel status bar.",
+  "logo": "assets/logo.png",
   "author": {
     "name": "Clawd Pet Kit"
   },
   "suggestedPrompts": [
     "Launch Clawd desktop pet",
-    "Check Clawd pet health status"
+    "Check Clawd pet health status",
+    "Hide or quit Clawd desktop pet"
   ]
 }

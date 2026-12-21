@@ -155,6 +155,7 @@ namespace ClawdStandalonePet
 
         // Core agent & prop state machine
         private readonly Dictionary<string, DateTime> _activeSessions = new Dictionary<string, DateTime>();
+        private volatile int _sessionCount = 0;
         private string _agentState = "idle"; // idle | running | ready | needs_input | blocked | compacting | snooze | lurk
         private string _statusLabel = "";
         private bool _compacting = false;
@@ -182,6 +183,7 @@ namespace ClawdStandalonePet
         // Anchor & strict input-box roaming (default home = top-right corner relX = 1.0)
         private string _anchorMode = "input-rim"; // input-rim | taskbar
         private double _inputRimBottomOffset = 108.0;
+        private double _inputRimRightBias = 0.0; // optional Shift+Drag horizontal shift from centered composer right edge
         private double _inputRimRelX = 1.0;
         private string _roamState = "home"; // home | stroll_out | stroll_pause | return_home
         private double _strollTargetRel = 1.0;
@@ -289,6 +291,7 @@ namespace ClawdStandalonePet
                     double dv;
                     if (k == "mode" && (v == "input-rim" || v == "taskbar")) _anchorMode = v;
                     else if (k == "rimOffset" && double.TryParse(v, out dv)) _inputRimBottomOffset = Clamp(dv, 36.0, 420.0);
+                    else if (k == "rimRightBias" && double.TryParse(v, out dv)) _inputRimRightBias = Clamp(dv, -360.0, 360.0);
                     else if (k == "scale" && double.TryParse(v, out dv)) _scale = Clamp(dv, 1.5, 3.0);
                     else if (k == "compactStyle" && (v == "broom" || v == "headphones")) _compactProp = v;
                 }
@@ -302,8 +305,8 @@ namespace ClawdStandalonePet
             {
                 Directory.CreateDirectory(System.IO.Path.GetDirectoryName(_anchorConfigPath));
                 File.WriteAllText(_anchorConfigPath,
-                    string.Format("mode={0}\nrimOffset={1:0}\nscale={2:0.0}\ncompactStyle={3}\n",
-                        _anchorMode, _inputRimBottomOffset, _scale, _compactProp),
+                    string.Format("mode={0}\nrimOffset={1:0}\nrimRightBias={2:0}\nscale={3:0.0}\ncompactStyle={4}\n",
+                        _anchorMode, _inputRimBottomOffset, _inputRimRightBias, _scale, _compactProp),
                     Encoding.UTF8);
             }
             catch { }
@@ -521,11 +524,14 @@ namespace ClawdStandalonePet
             mUp.Click += (s, e) => { _inputRimBottomOffset = Math.Min(420.0, _inputRimBottomOffset + 4.0); SaveAnchorPrefs(); ApplyAnchorPosition(); };
             var mDown = new MenuItem { Header = "Nudge Input Rim Down 4px" };
             mDown.Click += (s, e) => { _inputRimBottomOffset = Math.Max(36.0, _inputRimBottomOffset - 4.0); SaveAnchorPrefs(); ApplyAnchorPosition(); };
+            var mResetCal = new MenuItem { Header = "Reset Rim Calibration" };
+            mResetCal.Click += (s, e) => { _inputRimBottomOffset = 108.0; _inputRimRightBias = 0.0; _inputRimRelX = 1.0; SaveAnchorPrefs(); ScanAntigravityWindow(); ApplyAnchorPosition(); };
             mAnchor.Items.Add(mRim);
             mAnchor.Items.Add(mBar);
             mAnchor.Items.Add(new Separator());
             mAnchor.Items.Add(mUp);
             mAnchor.Items.Add(mDown);
+            mAnchor.Items.Add(mResetCal);
 
             var mSize = new MenuItem { Header = "Size" };
             foreach (double sc in new[] { 1.5, 2.0, 2.5, 3.0 })
@@ -625,17 +631,18 @@ namespace ClawdStandalonePet
             double sprLeftInWin = (WIN_W - GRID_W * _scale) * 0.5;
             if (_anchorMode == "input-rim" && !_trackedAgyRect.IsEmpty && _trackedAgyRect.Width > 420)
             {
-                // Strict horizontal input-box bounds: left arm stays >=14px inside left edge, right laptop >=10px inside right edge
-                double sidebarW = _trackedAgyRect.Width > 840 ? 250.0 : 28.0;
-                double trackLeft = _trackedAgyRect.Left + sidebarW + 24.0;
-                double trackRight = _trackedAgyRect.Right - 36.0;
-                if (trackRight - trackLeft < 140.0)
-                {
-                    trackLeft = _trackedAgyRect.Left + 24.0;
-                    trackRight = _trackedAgyRect.Right - 24.0;
-                }
-                minLeft = Math.Round(trackLeft + 14.0 - sprLeftInWin - 11.0 * _scale);
-                maxLeft = Math.Max(minLeft, Math.Round(trackRight - 10.0 - sprLeftInWin - 39.0 * _scale));
+                // Center chat composer track inside Antigravity's chat pane (matches centered rounded input box; Shift+Drag calibrates!)
+                double sidebarW = _trackedAgyRect.Width > 840 ? 250.0 : 20.0;
+                double paneLeft = _trackedAgyRect.Left + sidebarW;
+                double paneW = Math.Max(220.0, _trackedAgyRect.Right - paneLeft);
+                double composerW = Math.Min(paneW - 48.0, 820.0);
+                double trackLeft = paneLeft + (paneW - composerW) * 0.5 + _inputRimRightBias;
+                double trackRight = trackLeft + composerW;
+                trackLeft = Clamp(trackLeft, _trackedAgyRect.Left + 24.0, _trackedAgyRect.Right - 160.0);
+                trackRight = Clamp(trackRight, trackLeft + 140.0, _trackedAgyRect.Right - 20.0);
+
+                minLeft = Math.Round(trackLeft + 22.0 - sprLeftInWin - 14.0 * _scale);
+                maxLeft = Math.Max(minLeft, Math.Round(trackRight - 24.0 - sprLeftInWin - 30.0 * _scale));
                 // Feet bottom y=35 of 44 -> ground baseline at y=36 -> 8*scale above window bottom!
                 double rimY = _trackedAgyRect.Bottom - _inputRimBottomOffset;
                 targetTop = Math.Round(rimY - WIN_H + 8.0 * _scale);
@@ -793,8 +800,8 @@ namespace ClawdStandalonePet
                     if (path == "/health")
                     {
                         string resp = string.Format(
-                            "{{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.0\",\"mode\":\"standalone\",\"anchor\":\"{0}\",\"sessions\":{1}}}",
-                            _anchorMode, _activeSessions.Count);
+                            "{{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.1\",\"mode\":\"standalone\",\"anchor\":\"{0}\",\"sessions\":{1}}}",
+                            _anchorMode, _sessionCount);
                         WriteJson(ctx.Response, 200, resp);
                     }
                     else if (path == "/state" && ctx.Request.HttpMethod == "POST")
@@ -907,6 +914,7 @@ namespace ClawdStandalonePet
                 _compacting = false;
                 _wantIdleHeadphones = false;
                 _activeSessions[sid] = DateTime.UtcNow;
+                _sessionCount = _activeSessions.Count;
                 _agentState = "running";
                 _verbIdx = (_verbIdx + 1) % VERBS.Length;
             }
@@ -914,6 +922,7 @@ namespace ClawdStandalonePet
             {
                 _compacting = false;
                 _activeSessions.Remove(sid);
+                _sessionCount = _activeSessions.Count;
                 if (_activeSessions.Count > 0)
                 {
                     _agentState = "running";
@@ -1163,6 +1172,17 @@ namespace ClawdStandalonePet
             }
         }
 
+        private Point GetLogicalCursor(MouseEventArgs e)
+        {
+            Point dev = PointToScreen(e.GetPosition(this));
+            var src = PresentationSource.FromVisual(this);
+            if (src != null && src.CompositionTarget != null)
+            {
+                return src.CompositionTarget.TransformFromDevice.Transform(dev);
+            }
+            return dev;
+        }
+
         private void OnSpriteMouseDown(object sender, MouseButtonEventArgs e)
         {
             _idleTicks = 0;
@@ -1177,7 +1197,7 @@ namespace ClawdStandalonePet
 
             _dragging = false;
             _shiftCalibrating = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
-            _dragStartScreen = PointToScreen(e.GetPosition(this));
+            _dragStartScreen = GetLogicalCursor(e);
             _dragStartLeft = Left;
             _dragStartTop = Top;
             _lastDragX = Left;
@@ -1189,7 +1209,7 @@ namespace ClawdStandalonePet
         private void OnSpriteMouseMove(object sender, MouseEventArgs e)
         {
             if (!_hitbox.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed) return;
-            Point cur = PointToScreen(e.GetPosition(this));
+            Point cur = GetLogicalCursor(e);
             double dx = cur.X - _dragStartScreen.X;
             double dy = cur.Y - _dragStartScreen.Y;
             if (!_dragging && Math.Sqrt(dx * dx + dy * dy) > 5.0)
@@ -1232,7 +1252,7 @@ namespace ClawdStandalonePet
                 _dragging = false;
                 _targetTilt = 0.0;
 
-                // Shift + Drag calibrates Antigravity input-rim height directly & saves it
+                // Shift + Drag calibrates Antigravity input-rim height AND right edge directly & saves it
                 if (_shiftCalibrating && _anchorMode == "input-rim")
                 {
                     _shiftCalibrating = false;
@@ -1243,8 +1263,15 @@ namespace ClawdStandalonePet
                         if (feetY >= _trackedAgyRect.Top + 60 && feetY <= _trackedAgyRect.Bottom - 24)
                         {
                             _inputRimBottomOffset = Math.Round(_trackedAgyRect.Bottom - feetY);
-                            SaveAnchorPrefs();
                         }
+                        double prevBias = _inputRimRightBias;
+                        _inputRimRightBias = 0.0;
+                        double defMin, defMax, defTop;
+                        GetActiveTrackBounds(out defMin, out defMax, out defTop);
+                        _inputRimRightBias = Clamp(Math.Round(Left - defMax), -360.0, 360.0);
+                        if (Math.Abs(_inputRimRightBias) < 8.0) _inputRimRightBias = 0.0;
+                        if (double.IsNaN(_inputRimRightBias)) _inputRimRightBias = prevBias;
+                        SaveAnchorPrefs();
                     }
                     _inputRimRelX = 1.0;
                     _roamState = "home";
@@ -1755,6 +1782,7 @@ namespace ClawdStandalonePet
                 if (stale != null)
                 {
                     foreach (string k in stale) _activeSessions.Remove(k);
+                    _sessionCount = _activeSessions.Count;
                     if (_activeSessions.Count == 0 && _agentState == "running") _agentState = "idle";
                     ReconcileProp();
                 }
@@ -1774,9 +1802,18 @@ namespace ClawdStandalonePet
                 if (fg == IntPtr.Zero || fg == helper.Handle) return;
                 RECT r;
                 if (!GetWindowRect(fg, out r)) return;
+                Point tl = new Point(r.Left, r.Top);
+                Point br = new Point(r.Right, r.Bottom);
+                var src = PresentationSource.FromVisual(this);
+                if (src != null && src.CompositionTarget != null)
+                {
+                    tl = src.CompositionTarget.TransformFromDevice.Transform(tl);
+                    br = src.CompositionTarget.TransformFromDevice.Transform(br);
+                }
                 double sw = SystemParameters.PrimaryScreenWidth;
                 double sh = SystemParameters.PrimaryScreenHeight;
-                bool isFs = (r.Right - r.Left >= sw - 2) && (r.Bottom - r.Top >= sh - 2) && r.Left <= 2 && r.Top <= 2;
+                // Only true borderless/exclusive fullscreen (covers full screen INCLUDING taskbar, not maximized apps!)
+                bool isFs = (br.X - tl.X >= sw - 2.0) && (br.Y - tl.Y >= sh - 2.0) && tl.X <= 2.0 && tl.Y <= 2.0;
                 if (isFs && IsVisible) Hide();
                 else if (!isFs && !IsVisible) Show();
             }
@@ -2121,6 +2158,10 @@ namespace ClawdStandalonePet
             int safeIdx = Math.Max(0, idx % list.Count);
             _sprite.Source = list[safeIdx];
             _flipScale.ScaleX = flipX ? -1.0 : 1.0;
+            if (name == "rim_duck")
+                _sprite.Clip = new RectangleGeometry(new Rect(0, 0, GRID_W * _scale, 36.0 * _scale));
+            else if (_sprite.Clip != null)
+                _sprite.Clip = null;
             UpdateChipLift(name, safeIdx);
         }
 

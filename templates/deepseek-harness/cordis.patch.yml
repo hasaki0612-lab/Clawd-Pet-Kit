@@ -2,7 +2,7 @@
     - id: clawd-pet
       name: '@local/clawd-pet'
       config:
-        placement: input-dock
+        placement: input-overlay
         roam: true
         scale: 2
         showStatusChip: true

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MIT-0
-// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.0).
-// - Default slot: `conversation.input.dock` (strictly within Composer input-box left/right bounds,
-//   default home perched at top-right edge; switchable to `shell.overlay`).
-// - Driven strictly by public `useSessionStatus` hook; zero DOM injection, zero log scraping, 100% reversible.
-// - Features: startup cloud-riding entrance (original pixel tween), tightened zero-magnet Newtonian drag/release
-//   physics (short-distance parabolic hop, freefall -> parachute w/ collapsed chute, twin jetpack w/ parallel
-//   dotted smoke + brake + thruster drop-off, wings w/ aviator goggles), multi-session concurrency juggling
-//   (1 running -> typing, 2+ running -> 0.3s -> 3-ball juggling), 0.3s silky context compaction (broom/headphones),
-//   idle headphones chill groove, right-click rim peek-a-boo, and aligned soft-pastel 8-bit pixel status bar.
+// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.1).
+// - Default slot: `conversation.input.overlay` (mounted directly inside `.overlayAnchor` at y=0 of
+//   `[data-composer-card]`, matching exact live input-box width and perched cleanly on the straight
+//   top-right rim with zero vertical gap; optional `placement: 'shell-overlay'` or `'composer-dock'`).
+// - Driven strictly by DSH's public standard slot hooks (`useSessions`, `useSession`,
+//   `useSessionPendingInteraction`, `useTrajectory`, with legacy `useSessionStatus` fallback);
+//   `inject: ['slots']` only, zero DOM injection, zero log scraping, 100% reversible.
+// - Features: one-time startup cloud-riding entrance (original pixel tween, persisted across session
+//   switches), tightened zero-magnet Newtonian drag/release physics (short-distance parabolic hops,
+//   freefall -> parachute w/ collapsed chute, twin jetpack w/ parallel dotted smoke + brake + thruster
+//   drop-off, wings w/ aviator goggles), real multi-session concurrency juggling (1 running -> typing,
+//   2+ running -> 0.3s -> 3-ball juggling), live compaction detection (0.3s -> mini broom/headphones),
+//   idle headphones chill groove, right-click rim peek-a-boo, and aligned soft-pastel pixel status bar.
 window.__ModuleLoader__.load({
   id: '@local/clawd-pet',
   factory(require) {
@@ -133,7 +137,7 @@ window.__ModuleLoader__.load({
       }
       if (!grid) {
         ctx.fillStyle = '#D87656';
-        ctx.fillRect(14 * scale, 22 * scale, 16 * scale, 11 * scale);
+        ctx.fillRect(14 * scale, 22 * scale, 16 * scale, 12 * scale);
         ctx.fillStyle = '#000000';
         ctx.fillRect(17 * scale, 25 * scale, 2 * scale, 2 * scale);
         ctx.fillRect(25 * scale, 25 * scale, 2 * scale, 2 * scale);
@@ -155,61 +159,36 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // Reads multi-session running count + active session status strictly from public `useSessionStatus` snapshot
-    function readDerivedStatus(snapshot, sessionId) {
-      const out = {
-        runningCount: 0,
-        running: false,
-        pending: false,
-        failed: false,
-        completed: false,
-        compacting: false,
-      };
+    // Legacy fallback parser if a host only provides `useSessionStatus`
+    function readLegacySessionStatus(snapshot, sessionId) {
+      const out = { runningCount: 0, pending: false, failed: false, completed: false, compacting: false };
       if (!snapshot) return out;
-
-      function isCompactingRec(rec) {
-        if (!rec || typeof rec !== 'object') return false;
-        const p = String(rec.phase || rec.status || rec.activity || '').toLowerCase();
-        return Boolean(rec.compacting || rec.isCompacting || p.includes('compact') || p.includes('compress'));
-      }
-
       const records = [];
-      if (typeof snapshot.forEach === 'function' && typeof snapshot.get === 'function') {
-        snapshot.forEach((v, k) => records.push([k, v]));
+      if (typeof snapshot.entries === 'function') {
+        for (const entry of snapshot.entries()) records.push(entry);
       } else if (typeof snapshot === 'object') {
-        for (const k of Object.keys(snapshot)) records.push([k, snapshot[k]]);
+        for (const key of Object.keys(snapshot)) records.push([key, snapshot[key]]);
       }
-
-      let matchedCurrent = false;
       for (let i = 0; i < records.length; i++) {
         const key = records[i][0];
         const rec = records[i][1];
         if (!rec || typeof rec !== 'object') continue;
         if (rec.running) out.runningCount++;
-        if (isCompactingRec(rec)) out.compacting = true;
         if (sessionId && String(key) === String(sessionId)) {
-          matchedCurrent = true;
+          if (rec.compacting || rec.phase === 'compacting' || rec.status === 'compacting') out.compacting = true;
           if (rec.pendingInteraction) out.pending = true;
           if (rec.completionFailed) out.failed = true;
           if (rec.completionUnread && !rec.completionFailed) out.completed = true;
         }
       }
-      if (!matchedCurrent) {
-        for (let i = 0; i < records.length; i++) {
-          const rec = records[i][1];
-          if (!rec || typeof rec !== 'object') continue;
-          if (rec.pendingInteraction) out.pending = true;
-          if (rec.completionFailed) out.failed = true;
-          if (rec.completionUnread && !rec.completionFailed) out.completed = true;
-        }
-      }
-      out.running = out.runningCount > 0;
       return out;
     }
 
     function isDarkUi() {
       try {
         if (document.documentElement.classList.contains('dark')) return true;
+        const themeAttr = document.documentElement.getAttribute('data-theme') || document.body.getAttribute('data-theme') || '';
+        if (themeAttr.toLowerCase().indexOf('dark') >= 0) return true;
         const bg = window.getComputedStyle(document.body).backgroundColor || '';
         const m = bg.match(/\d+/g);
         if (m && m.length >= 3) {
@@ -222,27 +201,110 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function createClawdComponent(pluginConfig, cordisCtx) {
-      const placement = (pluginConfig && pluginConfig.placement === 'shell-overlay') ? 'shell-overlay' : 'input-dock';
+    function createClawdComponent(pluginConfig, shared) {
+      const rawPlacement = pluginConfig && pluginConfig.placement ? String(pluginConfig.placement) : 'input-overlay';
+      const placement = (rawPlacement === 'shell-overlay')
+        ? 'shell-overlay'
+        : (rawPlacement === 'composer-dock' ? 'composer-dock' : 'input-overlay');
       const roamEnabled = pluginConfig && typeof pluginConfig.roam === 'boolean' ? pluginConfig.roam : true;
       const showChip = pluginConfig && typeof pluginConfig.showStatusChip === 'boolean' ? pluginConfig.showStatusChip : true;
       const compactProp = (pluginConfig && pluginConfig.compactStyle === 'headphones') ? 'headphones' : 'broom';
       const scale = clamp(Number(pluginConfig && pluginConfig.scale) || 2, 1.5, 3);
-      const ctxHook = cordisCtx && cordisCtx.uiSession && cordisCtx.uiSession.sessionStatus
-        && typeof cordisCtx.uiSession.sessionStatus.useSessionStatus === 'function'
-        ? cordisCtx.uiSession.sessionStatus.useSessionStatus
-        : null;
 
       const spriteW = Math.round(GRID_W * scale);
       const spriteH = Math.round(GRID_H * scale);
 
+      function computeTrackMetrics(trackEl) {
+        const rect = trackEl
+          ? trackEl.getBoundingClientRect()
+          : { left: 0, right: window.innerWidth, top: window.innerHeight - 16, bottom: window.innerHeight - 16, width: window.innerWidth };
+        // Input card has border-radius: 22px -> keep standing feet (x=14..29) strictly on the flat straight top edge!
+        const cornerInset = placement === 'shell-overlay' ? 14 : 24;
+        const minLocalX = Math.round(cornerInset - 14 * scale);
+        const maxLocalX = Math.max(minLocalX, Math.round(rect.width - (cornerInset + 2) - 30 * scale));
+        const minX = rect.left + minLocalX;
+        const maxX = rect.left + maxLocalX;
+        const rimY = placement === 'shell-overlay' ? rect.bottom : rect.top;
+        const topY = Math.round(rimY - FEET_Y * scale + 1);
+        return { rect, minLocalX, maxLocalX, minX, maxX, homeX: maxX, topY };
+      }
+
       return function ClawdPetView(props) {
-        const sessionId = props && props.sessionId ? props.sessionId : undefined;
-        const useSessionStatus = (props && typeof props.useSessionStatus === 'function')
+        const propSessionId = props && props.sessionId ? String(props.sessionId) : '';
+        const useSessionsHook = props && typeof props.useSessions === 'function' ? props.useSessions : null;
+        const useSessionHook = props && typeof props.useSession === 'function' ? props.useSession : null;
+        const usePendingHook = props && typeof props.useSessionPendingInteraction === 'function' ? props.useSessionPendingInteraction : null;
+        const useTrajectoryHook = props && typeof props.useTrajectory === 'function' ? props.useTrajectory : null;
+        const useLegacyHook = (!useSessionsHook && !useSessionHook && props && typeof props.useSessionStatus === 'function')
           ? props.useSessionStatus
-          : ctxHook;
-        const statusSnapshot = useSessionStatus ? useSessionStatus((s) => s) : null;
-        const derived = readDerivedStatus(statusSnapshot, sessionId);
+          : null;
+
+        // Narrow primitive selectors -> zero wasted React re-renders during fast token streaming!
+        const sessionsKey = useSessionsHook ? useSessionsHook((s) => {
+          if (!s || !s.byId) return '0||0';
+          let running = 0;
+          const ids = Array.isArray(s.ids) ? s.ids : Object.keys(s.byId);
+          for (let i = 0; i < ids.length; i++) {
+            const row = s.byId[ids[i]];
+            if (row && row.running) running++;
+          }
+          const curId = propSessionId || (s.current ? String(s.current) : '');
+          const curRow = curId ? s.byId[curId] : null;
+          const curCompleted = (curRow && curRow.completed) ? 1 : 0;
+          return running + '|' + curId + '|' + curCompleted;
+        }) : null;
+
+        const sessParts = sessionsKey ? sessionsKey.split('|') : ['0', propSessionId, '0'];
+        const activeSid = propSessionId || sessParts[1] || '';
+
+        const sessionKey = useSessionHook ? useSessionHook((s) => {
+          if (!s) return '0|0';
+          const run = s.running ? 1 : 0;
+          const fail = (s.lastAgentError || s.promptError) ? 1 : 0;
+          return run + '|' + fail;
+        }) : null;
+
+        const pendingCurrent = usePendingHook ? usePendingHook((m) => {
+          if (!m || typeof m.has !== 'function') return false;
+          if (!activeSid) return false;
+          return m.has(activeSid);
+        }) : false;
+
+        const compactingCurrent = useTrajectoryHook ? useTrajectoryHook((t) => {
+          if (!t || !Array.isArray(t.requests)) return false;
+          for (let i = t.requests.length - 1; i >= 0; i--) {
+            const req = t.requests[i];
+            if (req && req.purpose === 'compaction' && req.status === 'running') return true;
+          }
+          return false;
+        }) : false;
+
+        const legacySnapshot = useLegacyHook ? useLegacyHook((s) => s) : null;
+
+        // Combine real DSH standard hooks (or legacy fallback) into clean derived status
+        let runningCount = Number(sessParts[0]) || 0;
+        let curRunning = false;
+        let failed = false;
+        let pending = Boolean(pendingCurrent);
+        let compacting = Boolean(compactingCurrent);
+        let completedFlag = sessParts[2] === '1';
+
+        if (sessionKey) {
+          const p = sessionKey.split('|');
+          curRunning = p[0] === '1';
+          failed = p[1] === '1';
+          if (curRunning && runningCount === 0) runningCount = 1;
+        } else if (useSessionsHook && activeSid) {
+          curRunning = runningCount > 0;
+        } else if (legacySnapshot) {
+          const leg = readLegacySessionStatus(legacySnapshot, activeSid);
+          runningCount = leg.runningCount;
+          curRunning = leg.runningCount > 0;
+          pending = leg.pending;
+          failed = leg.failed;
+          completedFlag = leg.completed;
+          compacting = leg.compacting;
+        }
 
         const trackRef = React.useRef(null);
         const actorRef = React.useRef(null);
@@ -250,23 +312,27 @@ window.__ModuleLoader__.load({
         const chipRef = React.useRef(null);
         const chipTailRef = React.useRef(null);
 
+        const initialProp = shared.activeProp || 'none';
         const stRef = React.useRef({
-          runningCount: 0,
-          pending: false,
-          failed: false,
+          runningCount: runningCount,
+          curRunning: curRunning,
+          lastSid: activeSid,
+          pending: pending,
+          failed: failed,
           completed: false,
-          compacting: false,
+          completedTimer: null,
+          compacting: compacting,
           wantIdleHeadphones: false,
-          activeProp: 'none', // 'none' | 'laptop' | 'juggle' | 'broom' | 'headphones'
+          activeProp: initialProp,
           propBeatTimer: null,
-          animPhase: 'cloud_ride',
+          animPhase: !shared.cloudPlayed ? 'cloud_ride' : (initialProp !== 'none' ? (initialProp === 'laptop' ? 'typing' : initialProp === 'juggle' ? 'juggle' : initialProp === 'broom' ? 'sweep' : 'headphones') : 'idle'),
           nextPhase: 'idle',
           frameIdx: 0,
           forcedJumpFrame: -1,
           typingCycles: 0,
           isSnoozing: false,
-          relX: 1.0, // Default home = top-right corner of input box!
-          roamState: 'home', // 'home' | 'stroll_out' | 'stroll_pause' | 'return_home'
+          relX: typeof shared.relX === 'number' ? shared.relX : 1.0,
+          roamState: shared.roamState || 'home',
           strollTargetRel: 1.0,
           roamCooldown: 14,
           strollHopsLeft: 0,
@@ -277,11 +343,9 @@ window.__ModuleLoader__.load({
           targetTilt: 0,
           lastDragX: 0,
           dragSamples: [],
-          flight: null, // fixed-viewport coords while airborne (cloud / rim_drop / hop / freefall / parachute / jetpack / wings)
-          flightCounters: { high: 0, low: 0 },
+          flight: null,
           suspendedWork: false,
           resumeTimer: null,
-          cloudStarted: false,
           mouseX: -9999,
           mouseY: -9999,
           lastLookIdx: -1,
@@ -302,6 +366,11 @@ window.__ModuleLoader__.load({
         }
         function propExitPhase(p) {
           return p === 'laptop' ? 'exit_laptop' : p === 'juggle' ? 'exit_juggle' : p === 'broom' ? 'exit_sweep' : p === 'headphones' ? 'exit_headphones' : 'idle';
+        }
+
+        function setActiveProp(st, nextProp) {
+          st.activeProp = nextProp;
+          shared.activeProp = nextProp;
         }
 
         function desiredProp(st) {
@@ -355,7 +424,7 @@ window.__ModuleLoader__.load({
             return;
           }
           if (instant) {
-            st.activeProp = want;
+            setActiveProp(st, want);
             st.animPhase = propEnterPhase(want);
             st.frameIdx = 0;
           } else {
@@ -365,7 +434,7 @@ window.__ModuleLoader__.load({
               if (st.dragging || st.flight || st.suspendedWork) return;
               const lw = desiredProp(st);
               if (lw !== 'none' && st.activeProp === 'none') {
-                st.activeProp = lw;
+                setActiveProp(st, lw);
                 st.animPhase = propEnterPhase(lw);
                 st.frameIdx = 0;
               }
@@ -373,26 +442,44 @@ window.__ModuleLoader__.load({
           }
         }
 
-        // Sync live Cordis session status -> silky prop transitions!
+        // Sync live DSH session status -> silky prop transitions + turn completion celebration!
         React.useEffect(() => {
           const st = stRef.current;
           const prevCount = st.runningCount;
-          st.runningCount = derived.runningCount;
-          st.pending = derived.pending;
-          st.failed = derived.failed;
-          st.completed = derived.completed;
-          st.compacting = derived.compacting;
+          const prevCurRunning = st.curRunning;
+          const sameSession = st.lastSid === activeSid;
 
-          if (derived.runningCount > 0 || derived.compacting || derived.pending || derived.failed) {
+          st.runningCount = runningCount;
+          st.curRunning = curRunning;
+          st.lastSid = activeSid;
+          st.pending = pending;
+          st.failed = failed;
+          st.compacting = compacting;
+
+          if (runningCount > 0 || compacting || pending || failed) {
             st.wantIdleHeadphones = false;
             st.isSnoozing = false;
             st.idleTicks = 0;
-            if (derived.runningCount > prevCount) {
+            if (st.completedTimer) { clearTimeout(st.completedTimer); st.completedTimer = null; }
+            st.completed = false;
+            if (runningCount > prevCount) {
               st.verbIdx = (st.verbIdx + 1) % VERBS.length;
             }
+          } else if (sameSession && prevCurRunning && !curRunning && !failed) {
+            // Turn just finished cleanly -> brief happy ^ ^ celebration!
+            st.completed = true;
+            if (st.completedTimer) clearTimeout(st.completedTimer);
+            st.completedTimer = setTimeout(() => {
+              st.completedTimer = null;
+              st.completed = false;
+              reconcile(st, false);
+            }, 2600);
+          } else if (completedFlag && !failed && !pending) {
+            st.completed = true;
           }
-          reconcile(st, prevCount === 0 && derived.runningCount > 0 && st.activeProp === 'none');
-        }, [derived.runningCount, derived.pending, derived.failed, derived.completed, derived.compacting]);
+
+          reconcile(st, prevCount === 0 && runningCount > 0 && st.activeProp === 'none');
+        }, [runningCount, curRunning, activeSid, pending, failed, completedFlag, compacting]);
 
         React.useEffect(() => {
           let rafId = 0;
@@ -436,24 +523,18 @@ window.__ModuleLoader__.load({
           }
           window.addEventListener('mousemove', onWinMouseMove, { passive: true });
 
-          // Compute exact local & viewport track bounds strictly within input box left/right edges!
           function getTrackMetrics() {
-            const tr = trackRef.current;
-            const rect = tr ? tr.getBoundingClientRect() : { left: 0, right: window.innerWidth, bottom: window.innerHeight - 16, width: window.innerWidth };
-            const minLocalX = Math.round(14 - 11 * scale);
-            const maxLocalX = Math.max(minLocalX, Math.round(rect.width - 10 - 39 * scale));
-            const minX = rect.left + minLocalX;
-            const maxX = rect.left + maxLocalX;
-            const topY = Math.round(rect.bottom - FEET_Y * scale + 1);
-            return { rect, minLocalX, maxLocalX, minX, maxX, homeX: maxX, topY };
+            return computeTrackMetrics(trackRef.current);
           }
 
           function applyActorPos() {
             const actor = actorRef.current;
+            const tr = trackRef.current;
             if (!actor) return;
             const st = stRef.current;
             const tm = getTrackMetrics();
             if (st.dragging || st.flight) {
+              if (tr && tr.style.clipPath) tr.style.clipPath = '';
               const fx = st.flight ? st.flight.x : st.dragX;
               const fy = st.flight ? st.flight.y : st.dragY;
               actor.style.position = 'fixed';
@@ -462,10 +543,17 @@ window.__ModuleLoader__.load({
               actor.style.left = Math.round(fx) + 'px';
               actor.style.top = Math.round(fy) + 'px';
             } else {
+              // Clip cleanly along the input-box top border ONLY during rim_duck so position:fixed is never trapped!
+              if (tr) {
+                const wantClip = st.animPhase === 'rim_duck' ? 'inset(-160px -80px 0px -80px)' : '';
+                if (tr.style.clipPath !== wantClip) tr.style.clipPath = wantClip;
+              }
               st.relX = clamp(st.relX, 0, 1);
+              shared.relX = st.relX;
+              shared.roamState = st.roamState;
               const lx = tm.minLocalX + (tm.maxLocalX - tm.minLocalX) * st.relX;
               actor.style.position = 'absolute';
-              actor.style.zIndex = '12';
+              actor.style.zIndex = '4';
               actor.style.top = 'auto';
               actor.style.bottom = (-Math.round((GRID_H - FEET_Y) * scale) + 1) + 'px';
               actor.style.left = Math.round(lx) + 'px';
@@ -609,8 +697,8 @@ window.__ModuleLoader__.load({
             if (fl.kind === 'cloud') {
               const p = Math.min(1, fl.t / fl.dur);
               const e = 1 - Math.pow(1 - p, 3);
-              fl.x = fl.sx + (fl.ex - fl.sx) * e;
-              fl.y = fl.sy + (fl.ey - fl.sy) * e + Math.sin(p * Math.PI * 3) * 5 * (1 - p);
+              fl.x = fl.sx + (tm.homeX - fl.sx) * e;
+              fl.y = fl.sy + (tm.topY - 4 - fl.sy) * e + Math.sin(p * Math.PI * 3) * 5 * (1 - p);
               fl.tilt = 0;
               fl.smokeAcc += dt;
               if (fl.smokeAcc >= 0.085) {
@@ -669,17 +757,17 @@ window.__ModuleLoader__.load({
             }
 
             if (fl.kind === 'hop_arc') {
-              const h = fl.hop;
-              h.t += dt;
-              const tC = Math.min(h.t, h.dur);
-              fl.x = h.sx + h.vx * tC;
-              fl.y = h.sy + h.vy * tC + 0.5 * h.g * tC * tC;
-              const u = tC / h.dur;
+              const hop = fl.hop;
+              hop.t += dt;
+              const tC = Math.min(hop.t, hop.dur);
+              fl.x = hop.sx + hop.vx * tC;
+              fl.y = hop.sy + hop.vy * tC + 0.5 * hop.g * tC * tC;
+              const u = tC / hop.dur;
               st.animPhase = 'jump';
               st.forcedJumpFrame = u < 0.14 ? 0 : u < 0.45 ? 1 : u < 0.68 ? 2 : u < 0.92 ? 3 : 4;
-              fl.tilt = clamp(h.vx * 0.025, -8, 8) * (1 - u * 0.5);
-              if (h.t >= h.dur) {
-                fl.x = h.ex; fl.y = h.ey; fl.tilt = 0;
+              fl.tilt = clamp(hop.vx * 0.025, -8, 8) * (1 - u * 0.5);
+              if (hop.t >= hop.dur) {
+                fl.x = hop.ex; fl.y = hop.ey; fl.tilt = 0;
                 const sz = Math.max(3, Math.round(1.6 * scale));
                 spawnParticle(fl.x + 11 * scale, fl.y + 35 * scale, sz, smokeColor, 0.34, -26, -12);
                 spawnParticle(fl.x + 32 * scale, fl.y + 35 * scale, sz, smokeColor, 0.34, 26, -12);
@@ -716,8 +804,8 @@ window.__ModuleLoader__.load({
               if (fl.t >= 0.19 && (fl.vy >= 25 || fl.t >= 0.28)) {
                 const strictlyHigh = fl.y < tm.topY - 58;
                 const chosen = strictlyHigh
-                  ? ['parachute', 'wings', 'jetpack'][st.flightCounters.high++ % 3]
-                  : ['jetpack', 'wings'][st.flightCounters.low++ % 2];
+                  ? ['parachute', 'wings', 'jetpack'][shared.high++ % 3]
+                  : ['jetpack', 'wings'][shared.low++ % 2];
                 fl.kind = chosen; fl.t = 0; fl.phase = 'cruise'; fl.smokeAcc = 0;
                 if (chosen === 'parachute') fl.vy = Math.min(fl.vy, 110);
                 st.animPhase = chosen;
@@ -727,6 +815,7 @@ window.__ModuleLoader__.load({
 
             if (fl.kind === 'parachute') {
               fl.vy += (86 - fl.vy) * Math.min(1, dt * 7.5);
+              if (fl.vy < 24) fl.vy = 24;
               const dx = tm.homeX - fl.x;
               const steerGain = fl.t > 2.8 ? 2.3 : 1.35;
               const targetVx = clamp(dx * steerGain, -125, 125) + Math.sin(fl.t * 3.6) * 24;
@@ -837,26 +926,28 @@ window.__ModuleLoader__.load({
             return 1;
           }
 
-          // Trigger startup cloud-riding entrance once mounted with valid geometry!
-          const st0 = stRef.current;
-          if (!st0.cloudStarted && hasSprite('cloud_ride')) {
-            st0.cloudStarted = true;
+          // Wait for first visible laid-out frame (not settling/hidden) before playing one-time startup cloud entrance!
+          function maybeStartCloud(st) {
+            if (shared.cloudPlayed) return;
+            if (!hasSprite('cloud_ride')) {
+              shared.cloudPlayed = true;
+              if (st.animPhase === 'cloud_ride') st.animPhase = 'idle';
+              return;
+            }
             const tm0 = getTrackMetrics();
-            if (tm0.rect.width > 40) {
+            if (tm0.rect.width > 80 && tm0.rect.top > 60) {
+              shared.cloudPlayed = true;
               const sx = Math.max(16, tm0.homeX - 220);
               const sy = Math.max(48, tm0.topY - 140);
-              st0.flight = { kind: 'cloud', sx, sy, ex: tm0.homeX, ey: tm0.topY - 4, x: sx, y: sy, t: 0, dur: 1.75, smokeAcc: 0, tilt: 0 };
-              st0.animPhase = 'cloud_ride';
-            } else {
-              st0.animPhase = 'idle';
+              st.flight = { kind: 'cloud', sx, sy, ex: tm0.homeX, ey: tm0.topY - 4, x: sx, y: sy, t: 0, dur: 1.75, smokeAcc: 0, tilt: 0 };
+              st.animPhase = 'cloud_ride';
             }
-          } else if (!hasSprite('cloud_ride')) {
-            st0.animPhase = 'idle';
           }
 
           function loop(ts) {
             rafId = window.requestAnimationFrame(loop);
             const st = stRef.current;
+            maybeStartCloud(st);
             const dt = Math.min(0.05, Math.max(0, (ts - lastMoveTs) / 1000));
             lastMoveTs = ts;
             stepParticles(dt);
@@ -998,7 +1089,7 @@ window.__ModuleLoader__.load({
               st.frameIdx++;
               setChipLift(ap === 'exit_juggle' ? 8 * scale : 0);
               if (st.frameIdx >= n) {
-                st.activeProp = 'none'; st.animPhase = 'idle'; st.frameIdx = 0; setChipLift(0);
+                setActiveProp(st, 'none'); st.animPhase = 'idle'; st.frameIdx = 0; setChipLift(0);
                 reconcile(st, false);
               }
             } else if (ap === 'jump' && st.forcedJumpFrame >= 0) {
@@ -1075,6 +1166,7 @@ window.__ModuleLoader__.load({
             const st = stRef.current;
             clearPropBeat(st);
             if (st.resumeTimer) clearTimeout(st.resumeTimer);
+            if (st.completedTimer) clearTimeout(st.completedTimer);
             if (pCvs && pCvs.parentNode) pCvs.parentNode.removeChild(pCvs);
           };
         }, []);
@@ -1106,7 +1198,7 @@ window.__ModuleLoader__.load({
         function onDoubleClick() {
           const st = stRef.current;
           if (st.dragging || st.flight || st.runningCount > 0 || st.compacting) return;
-          st.wantIdleHeadphones = false; st.activeProp = 'none';
+          st.wantIdleHeadphones = false; setActiveProp(st, 'none');
           st.animPhase = 'ready'; st.nextPhase = 'idle'; st.frameIdx = 0;
         }
 
@@ -1144,7 +1236,7 @@ window.__ModuleLoader__.load({
               if (st.runningCount > 0 || st.compacting || st.pending || st.failed) {
                 st.suspendedWork = true;
               }
-              st.activeProp = 'none'; st.animPhase = 'drag_dangle'; st.frameIdx = 0;
+              setActiveProp(st, 'none'); st.animPhase = 'drag_dangle'; st.frameIdx = 0;
             }
             if (moved) {
               const vx = ev.clientX - st.lastDragX; st.lastDragX = ev.clientX;
@@ -1161,11 +1253,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('mouseup', onUp);
             st.targetTilt = 0;
             if (moved) {
-              const tr = trackRef.current;
-              const rect = tr ? tr.getBoundingClientRect() : { left: 0, right: window.innerWidth, bottom: window.innerHeight - 16, width: window.innerWidth };
-              const minLocalX = Math.round(14 - 11 * scale);
-              const maxLocalX = Math.max(minLocalX, Math.round(rect.width - 10 - 39 * scale));
-              const tm = { minX: rect.left + minLocalX, maxX: rect.left + maxLocalX, homeX: rect.left + maxLocalX, topY: Math.round(rect.bottom - FEET_Y * scale + 1) };
+              const tm = computeTrackMetrics(trackRef.current);
               const vel = calcThrowVelocity(st.dragSamples, performance.now());
               const distHome = Math.hypot(st.dragX - tm.homeX, st.dragY - tm.topY);
               const overRim = (st.dragX >= tm.minX - 20 && st.dragX <= tm.maxX + 20);
@@ -1198,15 +1286,30 @@ window.__ModuleLoader__.load({
               overflow: 'visible',
               zIndex: 40,
             }
-          : {
-              position: 'relative',
-              width: '100%',
-              height: Math.round(15 * scale) + 'px',
-              marginBottom: '-1px',
-              pointerEvents: 'none',
-              overflow: 'visible',
-              userSelect: 'none',
-            };
+          : placement === 'composer-dock'
+            ? {
+                position: 'relative',
+                width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))',
+                maxWidth: 'var(--dsh-composer-card-max-width, 740px)',
+                margin: '0 auto calc(0px - var(--dsh-composer-stack-gap, 6px))',
+                height: '0px',
+                pointerEvents: 'none',
+                overflow: 'visible',
+                userSelect: 'none',
+                zIndex: 4,
+              }
+            : {
+                // Mounted inside InputBar `.overlayAnchor` (position:absolute; inset:0 0 auto; height:0) -> EXACT input-card top rim!
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                top: 0,
+                height: '0px',
+                pointerEvents: 'none',
+                overflow: 'visible',
+                userSelect: 'none',
+                zIndex: 4,
+              };
 
         const actorStyle = {
           position: 'absolute',
@@ -1286,12 +1389,15 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'uiSession.sessionStatus'],
+      inject: ['slots'],
       apply(ctx, config) {
-        const slotKey = (config && config.placement === 'shell-overlay')
+        const rawPlacement = config && config.placement ? String(config.placement) : 'input-overlay';
+        const slotKey = (rawPlacement === 'shell-overlay')
           ? 'shell.overlay'
-          : 'conversation.input.dock';
-        const Component = createClawdComponent(config || {}, ctx);
+          : (rawPlacement === 'composer-dock' ? 'conversation.input.dock' : 'conversation.input.overlay');
+        // Persisted across session switches inside one plugin lifetime; reset cleanly on plugin unload!
+        const shared = { cloudPlayed: false, activeProp: 'none', relX: 1.0, roamState: 'home', high: 0, low: 0 };
+        const Component = createClawdComponent(config || {}, shared);
         ctx.slots.inject(slotKey, () => ctx.slots.register({
           name: slotKey,
           id: 'clawd-pet',
