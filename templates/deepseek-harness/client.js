@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MIT-0
-// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.1).
-// - Default slot: `conversation.input.overlay` (mounted directly inside `.overlayAnchor` at y=0 of
-//   `[data-composer-card]`, matching exact live input-box width and perched cleanly on the straight
-//   top-right rim with zero vertical gap; optional `placement: 'shell-overlay'` or `'composer-dock'`).
+// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.2).
+// Architecture (zero-jitter, zero-clobber):
+// - Registers a 0-height invisible anchor marker inside `conversation.input.overlay` (`.overlayAnchor`
+//   at top=0 of `[data-composer-card]`), so Clawd NEVER adds children, height, overflow, or scrollbars
+//   inside `.scrollBody` / `.composerSeat` (eliminating scroll/ResizeObserver feedback loops completely).
+// - Mounts the visual actor, pixel status bar, hitbox, and particle canvas in a single click-through
+//   `position: fixed` overlay on `document.body`, positioned purely via GPU `translate3d(x, y, 0)` and
+//   controlled imperatively — immune to React re-render style overwrites and sticky-compositor clipping.
+// - Uses Pointer Events with `setPointerCapture` + `pointercancel` / `lostpointercapture` / `blur` guards
+//   for rock-solid 1:1 dragging across the entire window without ever dropping or snapping back.
 // - Driven strictly by DSH's public standard slot hooks (`useSessions`, `useSession`,
 //   `useSessionPendingInteraction`, `useTrajectory`, with legacy `useSessionStatus` fallback);
-//   `inject: ['slots']` only, zero DOM injection, zero log scraping, 100% reversible.
-// - Features: one-time startup cloud-riding entrance (original pixel tween, persisted across session
-//   switches), tightened zero-magnet Newtonian drag/release physics (short-distance parabolic hops,
-//   freefall -> parachute w/ collapsed chute, twin jetpack w/ parallel dotted smoke + brake + thruster
-//   drop-off, wings w/ aviator goggles), real multi-session concurrency juggling (1 running -> typing,
-//   2+ running -> 0.3s -> 3-ball juggling), live compaction detection (0.3s -> mini broom/headphones),
-//   idle headphones chill groove, right-click rim peek-a-boo, and aligned soft-pastel pixel status bar.
+//   `inject: ['slots']` only, 100% reversible on plugin disable/uninstall.
 window.__ModuleLoader__.load({
   id: '@local/clawd-pet',
   factory(require) {
@@ -159,7 +159,6 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // Legacy fallback parser if a host only provides `useSessionStatus`
     function readLegacySessionStatus(snapshot, sessionId) {
       const out = { runningCount: 0, pending: false, failed: false, completed: false, compacting: false };
       if (!snapshot) return out;
@@ -201,6 +200,37 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Stable anchor style hoisted outside render -> React NEVER mutates or reflows the slot DOM!
+    const ANCHOR_OVERLAY_STYLE = {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      top: 0,
+      height: '1px',
+      opacity: 0,
+      pointerEvents: 'none',
+    };
+
+    const ANCHOR_DOCK_STYLE = {
+      position: 'relative',
+      width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))',
+      maxWidth: 'var(--dsh-composer-card-max-width, 740px)',
+      margin: '0 auto calc(0px - var(--dsh-composer-stack-gap, 6px))',
+      height: '1px',
+      opacity: 0,
+      pointerEvents: 'none',
+    };
+
+    const ANCHOR_SHELL_STYLE = {
+      position: 'fixed',
+      left: 0,
+      right: 0,
+      bottom: '8px',
+      height: '1px',
+      opacity: 0,
+      pointerEvents: 'none',
+    };
+
     function createClawdComponent(pluginConfig, shared) {
       const rawPlacement = pluginConfig && pluginConfig.placement ? String(pluginConfig.placement) : 'input-overlay';
       const placement = (rawPlacement === 'shell-overlay')
@@ -213,12 +243,22 @@ window.__ModuleLoader__.load({
 
       const spriteW = Math.round(GRID_W * scale);
       const spriteH = Math.round(GRID_H * scale);
+      const anchorStyle = placement === 'shell-overlay'
+        ? ANCHOR_SHELL_STYLE
+        : (placement === 'composer-dock' ? ANCHOR_DOCK_STYLE : ANCHOR_OVERLAY_STYLE);
 
-      function computeTrackMetrics(trackEl) {
-        const rect = trackEl
-          ? trackEl.getBoundingClientRect()
-          : { left: 0, right: window.innerWidth, top: window.innerHeight - 16, bottom: window.innerHeight - 16, width: window.innerWidth };
-        // Input card has border-radius: 22px -> keep standing feet (x=14..29) strictly on the flat straight top edge!
+      function computeTrackMetrics(anchorEl) {
+        if (!anchorEl) {
+          return { visible: false, rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0 }, minX: 0, maxX: 0, homeX: 0, topY: 0 };
+        }
+        const rect = anchorEl.getBoundingClientRect();
+        let vis = rect.width > 60 && rect.top > 20 && rect.top <= window.innerHeight + 24;
+        if (vis && anchorEl.parentElement && typeof window.getComputedStyle === 'function') {
+          try {
+            const cs = window.getComputedStyle(anchorEl.parentElement);
+            if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') vis = false;
+          } catch (e) {}
+        }
         const cornerInset = placement === 'shell-overlay' ? 14 : 24;
         const minLocalX = Math.round(cornerInset - 14 * scale);
         const maxLocalX = Math.max(minLocalX, Math.round(rect.width - (cornerInset + 2) - 30 * scale));
@@ -226,7 +266,7 @@ window.__ModuleLoader__.load({
         const maxX = rect.left + maxLocalX;
         const rimY = placement === 'shell-overlay' ? rect.bottom : rect.top;
         const topY = Math.round(rimY - FEET_Y * scale + 1);
-        return { rect, minLocalX, maxLocalX, minX, maxX, homeX: maxX, topY };
+        return { visible: vis, rect, minX, maxX, homeX: maxX, topY };
       }
 
       return function ClawdPetView(props) {
@@ -239,7 +279,6 @@ window.__ModuleLoader__.load({
           ? props.useSessionStatus
           : null;
 
-        // Narrow primitive selectors -> zero wasted React re-renders during fast token streaming!
         const sessionsKey = useSessionsHook ? useSessionsHook((s) => {
           if (!s || !s.byId) return '0||0';
           let running = 0;
@@ -265,8 +304,7 @@ window.__ModuleLoader__.load({
         }) : null;
 
         const pendingCurrent = usePendingHook ? usePendingHook((m) => {
-          if (!m || typeof m.has !== 'function') return false;
-          if (!activeSid) return false;
+          if (!m || typeof m.has !== 'function' || !activeSid) return false;
           return m.has(activeSid);
         }) : false;
 
@@ -281,7 +319,6 @@ window.__ModuleLoader__.load({
 
         const legacySnapshot = useLegacyHook ? useLegacyHook((s) => s) : null;
 
-        // Combine real DSH standard hooks (or legacy fallback) into clean derived status
         let runningCount = Number(sessParts[0]) || 0;
         let curRunning = false;
         let failed = false;
@@ -306,12 +343,7 @@ window.__ModuleLoader__.load({
           compacting = leg.compacting;
         }
 
-        const trackRef = React.useRef(null);
-        const actorRef = React.useRef(null);
-        const canvasRef = React.useRef(null);
-        const chipRef = React.useRef(null);
-        const chipTailRef = React.useRef(null);
-
+        const anchorRef = React.useRef(null);
         const initialProp = shared.activeProp || 'none';
         const stRef = React.useRef({
           runningCount: runningCount,
@@ -338,11 +370,18 @@ window.__ModuleLoader__.load({
           strollHopsLeft: 0,
           idleTicks: 0,
           chillTicks: 0,
+          curX: 0,
+          curY: 0,
+          hasPos: false,
           dragging: false,
+          dragPointerId: -1,
           dragTilt: 0,
           targetTilt: 0,
           lastDragX: 0,
+          dragX: 0,
+          dragY: 0,
           dragSamples: [],
+          suppressClickUntil: 0,
           flight: null,
           suspendedWork: false,
           resumeTimer: null,
@@ -357,7 +396,6 @@ window.__ModuleLoader__.load({
         function hasSprite(name) {
           return Boolean(SPRITE_DATA && SPRITE_DATA.anims && SPRITE_DATA.anims[name] && SPRITE_DATA.anims[name].length);
         }
-
         function propLoopPhase(p) {
           return p === 'laptop' ? 'typing' : p === 'juggle' ? 'juggle' : p === 'broom' ? 'sweep' : p === 'headphones' ? 'headphones' : 'idle';
         }
@@ -367,12 +405,10 @@ window.__ModuleLoader__.load({
         function propExitPhase(p) {
           return p === 'laptop' ? 'exit_laptop' : p === 'juggle' ? 'exit_juggle' : p === 'broom' ? 'exit_sweep' : p === 'headphones' ? 'exit_headphones' : 'idle';
         }
-
         function setActiveProp(st, nextProp) {
           st.activeProp = nextProp;
           shared.activeProp = nextProp;
         }
-
         function desiredProp(st) {
           if (st.dragging || st.flight || st.suspendedWork) return 'none';
           if (st.compacting && hasSprite('sweep')) return compactProp;
@@ -382,7 +418,6 @@ window.__ModuleLoader__.load({
           if (st.wantIdleHeadphones && hasSprite('headphones')) return 'headphones';
           return 'none';
         }
-
         function desiredBarePhase(st) {
           if (st.pending) return 'waiting';
           if (st.failed) return 'blocked';
@@ -390,11 +425,9 @@ window.__ModuleLoader__.load({
           if (st.isSnoozing) return 'snooze';
           return 'idle';
         }
-
         function clearPropBeat(st) {
           if (st.propBeatTimer) { clearTimeout(st.propBeatTimer); st.propBeatTimer = null; }
         }
-
         function reconcile(st, instant) {
           if (st.dragging || st.flight || st.suspendedWork) return;
           const want = desiredProp(st);
@@ -442,7 +475,7 @@ window.__ModuleLoader__.load({
           }
         }
 
-        // Sync live DSH session status -> silky prop transitions + turn completion celebration!
+        // Sync live DSH status into stRef (NEVER touches overlay DOM styles directly via React!)
         React.useEffect(() => {
           const st = stRef.current;
           const prevCount = st.runningCount;
@@ -466,7 +499,6 @@ window.__ModuleLoader__.load({
               st.verbIdx = (st.verbIdx + 1) % VERBS.length;
             }
           } else if (sameSession && prevCurRunning && !curRunning && !failed) {
-            // Turn just finished cleanly -> brief happy ^ ^ celebration!
             st.completed = true;
             if (st.completedTimer) clearTimeout(st.completedTimer);
             st.completedTimer = setTimeout(() => {
@@ -481,18 +513,81 @@ window.__ModuleLoader__.load({
           reconcile(st, prevCount === 0 && runningCount > 0 && st.activeProp === 'none');
         }, [runningCount, curRunning, activeSid, pending, failed, completedFlag, compacting]);
 
+        // Imperative document.body fixed overlay -> 100% immune to React re-render clobber & .scrollBody reflow!
         React.useEffect(() => {
+          if (typeof document === 'undefined' || !document.body) return undefined;
+
+          const overlay = document.createElement('div');
+          overlay.setAttribute('data-clawd-pet-overlay', '1');
+          overlay.setAttribute('aria-hidden', 'true');
+          overlay.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;overflow:hidden;z-index:8;visibility:hidden;contain:layout style;';
+
+          const pCvs = document.createElement('canvas');
+          pCvs.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;image-rendering:pixelated;';
+          overlay.appendChild(pCvs);
+          const pCtx = pCvs.getContext('2d');
+
+          const actor = document.createElement('div');
+          actor.style.cssText = 'position:absolute;left:0;top:0;width:' + spriteW + 'px;height:' + spriteH + 'px;pointer-events:none;user-select:none;will-change:transform;';
+
+          const chip = document.createElement('div');
+          chip.style.cssText = [
+            'position:absolute',
+            'left:' + Math.round(CENTER_X * scale) + 'px',
+            'bottom:' + Math.round((GRID_H - HEAD_TOP_Y) * scale + 11) + 'px',
+            'transform:translateX(-50%) translateY(0px)',
+            'padding:2px 7px',
+            'border-radius:0px',
+            'background:#FEF3ED',
+            'color:#C56B4E',
+            'font-family:ui-monospace,"Cascadia Mono",Consolas,monospace',
+            'font-size:10.5px',
+            'font-weight:600',
+            'line-height:15px',
+            'letter-spacing:0.02em',
+            'white-space:nowrap',
+            'pointer-events:none',
+            'opacity:0',
+            'transition:opacity 140ms ease,transform 95ms ease-out',
+          ].join(';');
+          const chipLabel = document.createElement('span');
+          const chipTail = document.createElement('span');
+          chipTail.style.cssText = 'position:absolute;left:50%;bottom:-4px;transform:translateX(-50%);width:4px;height:2px;background:#E8A68F;box-shadow:0 -2px 0 0 #FEF3ED;';
+          chip.appendChild(chipLabel);
+          chip.appendChild(chipTail);
+          actor.appendChild(chip);
+
+          const canvas = document.createElement('canvas');
+          canvas.width = spriteW;
+          canvas.height = spriteH;
+          canvas.style.cssText = 'display:block;image-rendering:pixelated;width:' + spriteW + 'px;height:' + spriteH + 'px;pointer-events:none;transform-origin:46% 52%;';
+          actor.appendChild(canvas);
+          const ctx = canvas.getContext('2d');
+
+          const hitbox = document.createElement('div');
+          hitbox.style.cssText = [
+            'position:absolute',
+            'left:' + Math.round(10 * scale) + 'px',
+            'top:' + Math.round(18 * scale) + 'px',
+            'width:' + Math.round(25 * scale) + 'px',
+            'height:' + Math.round(20 * scale) + 'px',
+            'pointer-events:auto',
+            'cursor:grab',
+            'touch-action:none',
+            'user-select:none',
+            '-webkit-user-select:none',
+          ].join(';');
+          actor.appendChild(hitbox);
+          overlay.appendChild(actor);
+          document.body.appendChild(overlay);
+
           let rafId = 0;
           let lastMoveTs = performance.now();
           let lastAnimTs = 0;
           let lastSpinTs = 0;
-
-          // Lightweight click-through fixed particle canvas (cleaned up on Cordis disable/uninstall!)
-          const pCvs = document.createElement('canvas');
-          pCvs.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:58;image-rendering:pixelated;';
-          document.body.appendChild(pCvs);
-          const pCtx = pCvs.getContext('2d');
           let particles = [];
+          let lastOverlayVis = false;
+          let lastOverlayZ = '8';
 
           function spawnParticle(x, y, size, color, life, vx, vy) {
             particles.push({ x, y, size, color, life, maxLife: life, vx: vx || 0, vy: vy || 0 });
@@ -500,6 +595,10 @@ window.__ModuleLoader__.load({
 
           function stepParticles(dt) {
             if (!pCtx) return;
+            if (!particles.length) {
+              if (pCvs.width > 1) pCtx.clearRect(0, 0, pCvs.width, pCvs.height);
+              return;
+            }
             const w = Math.max(1, window.innerWidth);
             const hgt = Math.max(1, window.innerHeight);
             if (pCvs.width !== w || pCvs.height !== hgt) { pCvs.width = w; pCvs.height = hgt; }
@@ -517,59 +616,15 @@ window.__ModuleLoader__.load({
             pCtx.globalAlpha = 1;
           }
 
-          function onWinMouseMove(e) {
-            stRef.current.mouseX = e.clientX;
-            stRef.current.mouseY = e.clientY;
-          }
-          window.addEventListener('mousemove', onWinMouseMove, { passive: true });
-
           function getTrackMetrics() {
-            return computeTrackMetrics(trackRef.current);
-          }
-
-          function applyActorPos() {
-            const actor = actorRef.current;
-            const tr = trackRef.current;
-            if (!actor) return;
-            const st = stRef.current;
-            const tm = getTrackMetrics();
-            if (st.dragging || st.flight) {
-              if (tr && tr.style.clipPath) tr.style.clipPath = '';
-              const fx = st.flight ? st.flight.x : st.dragX;
-              const fy = st.flight ? st.flight.y : st.dragY;
-              actor.style.position = 'fixed';
-              actor.style.zIndex = '60';
-              actor.style.bottom = 'auto';
-              actor.style.left = Math.round(fx) + 'px';
-              actor.style.top = Math.round(fy) + 'px';
-            } else {
-              // Clip cleanly along the input-box top border ONLY during rim_duck so position:fixed is never trapped!
-              if (tr) {
-                const wantClip = st.animPhase === 'rim_duck' ? 'inset(-160px -80px 0px -80px)' : '';
-                if (tr.style.clipPath !== wantClip) tr.style.clipPath = wantClip;
-              }
-              st.relX = clamp(st.relX, 0, 1);
-              shared.relX = st.relX;
-              shared.roamState = st.roamState;
-              const lx = tm.minLocalX + (tm.maxLocalX - tm.minLocalX) * st.relX;
-              actor.style.position = 'absolute';
-              actor.style.zIndex = '4';
-              actor.style.top = 'auto';
-              actor.style.bottom = (-Math.round((GRID_H - FEET_Y) * scale) + 1) + 'px';
-              actor.style.left = Math.round(lx) + 'px';
-            }
+            return computeTrackMetrics(anchorRef.current);
           }
 
           function setChipLift(px) {
-            const el = chipRef.current;
-            if (!el) return;
-            el.style.transform = 'translateX(-50%) translateY(' + (px ? ('-' + Math.round(px) + 'px') : '0px') + ')';
+            chip.style.transform = 'translateX(-50%) translateY(' + (px ? ('-' + Math.round(px) + 'px') : '0px') + ')';
           }
 
           function applyChipTheme(tone) {
-            const el = chipRef.current;
-            const tail = chipTailRef.current;
-            if (!el) return;
             const dark = isDarkUi();
             const map = dark ? {
               coral: ['#362723', '#D99982', '#F1B7A2', 'rgba(0,0,0,0.28)'],
@@ -583,49 +638,45 @@ window.__ModuleLoader__.load({
               amber: ['#FEF7E8', '#E3C280', '#A37224', 'rgba(163,114,36,0.12)'],
             };
             const pal = map[tone] || map.coral;
-            el.style.background = pal[0];
-            el.style.color = pal[2];
-            el.style.boxShadow = '0 -2px 0 0 ' + pal[1] + ', 0 2px 0 0 ' + pal[1] + ', -2px 0 0 0 ' + pal[1] + ', 2px 0 0 0 ' + pal[1] + ', 0 4px 0 0 ' + pal[3];
-            if (tail) {
-              tail.style.background = pal[1];
-              tail.style.boxShadow = '0 -2px 0 0 ' + pal[0];
-            }
+            chip.style.background = pal[0];
+            chip.style.color = pal[2];
+            chip.style.boxShadow = '0 -2px 0 0 ' + pal[1] + ', 0 2px 0 0 ' + pal[1] + ', -2px 0 0 0 ' + pal[1] + ', 2px 0 0 0 ' + pal[1] + ', 0 4px 0 0 ' + pal[3];
+            chipTail.style.background = pal[1];
+            chipTail.style.boxShadow = '0 -2px 0 0 ' + pal[0];
           }
 
           function updateChipUi() {
-            const el = chipRef.current;
-            if (!el) return;
             const st = stRef.current;
             if (!showChip || st.dragging || st.flight || st.suspendedWork) {
-              el.style.opacity = '0';
+              chip.style.opacity = '0';
               return;
             }
             if (st.compacting) {
               applyChipTheme('green');
-              el.firstChild.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' Compacting\u2026';
-              el.style.opacity = '1';
+              chipLabel.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' Compacting\u2026';
+              chip.style.opacity = '1';
             } else if (st.pending) {
               applyChipTheme('amber');
-              el.firstChild.textContent = '\u25AA Waiting';
-              el.style.opacity = '1';
+              chipLabel.textContent = '\u25AA Waiting';
+              chip.style.opacity = '1';
             } else if (st.failed) {
               applyChipTheme('red');
-              el.firstChild.textContent = '\u25AA Error';
-              el.style.opacity = '1';
+              chipLabel.textContent = '\u25AA Error';
+              chip.style.opacity = '1';
             } else if (st.completed) {
               applyChipTheme('green');
-              el.firstChild.textContent = '\u25AA Done';
-              el.style.opacity = '1';
+              chipLabel.textContent = '\u25AA Done';
+              chip.style.opacity = '1';
             } else if (st.runningCount >= 2) {
               applyChipTheme('coral');
-              el.firstChild.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' Juggling \u00B7 ' + st.runningCount;
-              el.style.opacity = '1';
+              chipLabel.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' Juggling \u00B7 ' + st.runningCount;
+              chip.style.opacity = '1';
             } else if (st.runningCount === 1) {
               applyChipTheme('coral');
-              el.firstChild.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' ' + VERBS[st.verbIdx % VERBS.length];
-              el.style.opacity = '1';
+              chipLabel.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' ' + VERBS[st.verbIdx % VERBS.length];
+              chip.style.opacity = '1';
             } else {
-              el.style.opacity = '0';
+              chip.style.opacity = '0';
             }
           }
 
@@ -639,6 +690,49 @@ window.__ModuleLoader__.load({
               reconcile(st, true);
               updateChipUi();
             }, 700);
+          }
+
+          function applyActorPos() {
+            const st = stRef.current;
+            const tm = getTrackMetrics();
+            const activeAir = Boolean(st.dragging || st.flight || st.dragPointerId >= 0);
+            const shouldShow = activeAir || tm.visible;
+            if (shouldShow !== lastOverlayVis) {
+              lastOverlayVis = shouldShow;
+              overlay.style.visibility = shouldShow ? 'visible' : 'hidden';
+            }
+            const wantZ = activeAir ? '45' : '8';
+            if (wantZ !== lastOverlayZ) {
+              lastOverlayZ = wantZ;
+              overlay.style.zIndex = wantZ;
+            }
+            if (!shouldShow) return;
+
+            let x = st.curX;
+            let y = st.curY;
+            if (st.dragging) {
+              x = st.dragX;
+              y = st.dragY;
+            } else if (st.flight) {
+              x = st.flight.x;
+              y = st.flight.y;
+            } else {
+              st.relX = clamp(st.relX, 0, 1);
+              shared.relX = st.relX;
+              shared.roamState = st.roamState;
+              x = tm.minX + (tm.maxX - tm.minX) * st.relX;
+              y = tm.topY;
+            }
+            st.curX = x;
+            st.curY = y;
+            st.hasPos = true;
+            actor.style.transform = 'translate3d(' + Math.round(x) + 'px,' + Math.round(y) + 'px,0)';
+
+            // Clip bottom below FEET_Y cleanly along the input-box top border ONLY during rim_duck!
+            const wantClip = (!activeAir && st.animPhase === 'rim_duck')
+              ? ('inset(0px 0px ' + Math.round((GRID_H - FEET_Y) * scale) + 'px 0px)')
+              : '';
+            if (canvas.style.clipPath !== wantClip) canvas.style.clipPath = wantClip;
           }
 
           function finishFlight(st, kind, landX) {
@@ -656,7 +750,7 @@ window.__ModuleLoader__.load({
             }
             st.idleTicks = 0;
             setChipLift(0);
-            if (canvasRef.current) canvasRef.current.style.transform = '';
+            canvas.style.transform = '';
             applyActorPos();
 
             if (kind === 'cloud') {
@@ -893,12 +987,10 @@ window.__ModuleLoader__.load({
           }
 
           function getGazeIdx(now) {
-            const canvas = canvasRef.current;
-            if (!canvas) return -1;
             const st = stRef.current;
-            const r = canvas.getBoundingClientRect();
-            const dx = st.mouseX - (r.left + CENTER_X * scale);
-            const dy = st.mouseY - (r.top + (HEAD_TOP_Y + 5) * scale);
+            if (!st.hasPos) return -1;
+            const dx = st.mouseX - (st.curX + CENTER_X * scale);
+            const dy = st.mouseY - (st.curY + (HEAD_TOP_Y + 5) * scale);
             const dist = Math.hypot(dx, dy);
             if (dist < 22 || dist > 380) { st.lastLookIdx = -1; return -1; }
             let deg = Math.atan2(dy, dx) * 180 / Math.PI;
@@ -926,7 +1018,187 @@ window.__ModuleLoader__.load({
             return 1;
           }
 
-          // Wait for first visible laid-out frame (not settling/hidden) before playing one-time startup cloud entrance!
+          // Pointer-capture drag + click/hover/context-menu wired directly on imperative hitbox (zero React churn!)
+          let dragOriginX = 0;
+          let dragOriginY = 0;
+          let dragStartPtrX = 0;
+          let dragStartPtrY = 0;
+          let dragMoved = false;
+
+          function detachDragWinListeners() {
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerCancel);
+          }
+
+          function releaseDrag(cancelled) {
+            const st = stRef.current;
+            if (st.dragPointerId < 0) return;
+            const pid = st.dragPointerId;
+            st.dragPointerId = -1;
+            detachDragWinListeners();
+            hitbox.style.cursor = 'grab';
+            try { if (hitbox.hasPointerCapture && hitbox.hasPointerCapture(pid)) hitbox.releasePointerCapture(pid); } catch (e) {}
+            st.targetTilt = 0;
+            if (dragMoved) {
+              dragMoved = false;
+              st.suppressClickUntil = performance.now() + 250;
+              const tm = getTrackMetrics();
+              const vel = cancelled ? { vx: 0, vy: 0 } : calcThrowVelocity(st.dragSamples, performance.now());
+              const distHome = Math.hypot(st.dragX - tm.homeX, st.dragY - tm.topY);
+              const overRim = (st.dragX >= tm.minX - 20 && st.dragX <= tm.maxX + 20);
+              const speed = Math.hypot(vel.vx, vel.vy);
+
+              st.dragging = false;
+              if (overRim && st.dragY <= tm.topY + 14 && st.dragY >= tm.topY - 125 && distHome <= 200 && speed < 320) {
+                st.flight = { kind: 'rim_drop', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, smokeAcc: 0, tilt: 0 };
+              } else if (distHome <= 165 && st.dragY >= tm.topY - 125 && st.dragY <= tm.topY + 95 && speed < 340) {
+                st.flight = { kind: 'short_fall', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, dur: 0.10, smokeAcc: 0, tilt: 0 };
+              } else {
+                st.flight = { kind: 'freefall', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, smokeAcc: 0, tilt: 0 };
+              }
+              st.animPhase = 'freefall'; st.frameIdx = 0; st.forcedJumpFrame = -1;
+              applyActorPos();
+            } else {
+              st.dragging = false;
+            }
+          }
+
+          function onPointerDown(e) {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const st = stRef.current;
+            if (st.dragPointerId >= 0) return;
+            st.dragPointerId = e.pointerId;
+            dragStartPtrX = e.clientX;
+            dragStartPtrY = e.clientY;
+            dragOriginX = st.curX;
+            dragOriginY = st.curY;
+            dragMoved = false;
+            st.lastDragX = e.clientX;
+            st.dragX = st.curX;
+            st.dragY = st.curY;
+            st.dragSamples = [{ x: st.curX, y: st.curY, t: performance.now() }];
+            hitbox.style.cursor = 'grabbing';
+            // If grabbed out of mid-air, immediately transition to drag so she never drifts away!
+            if (st.flight) {
+              dragMoved = true;
+              st.dragging = true;
+              st.flight = null;
+              st.forcedJumpFrame = -1;
+              st.animPhase = 'drag_dangle';
+              st.frameIdx = 0;
+              updateChipUi();
+            }
+            window.addEventListener('pointermove', onPointerMove);
+            window.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('pointercancel', onPointerCancel);
+            try { if (hitbox.setPointerCapture) hitbox.setPointerCapture(e.pointerId); } catch (err) {}
+          }
+
+          function onPointerMove(e) {
+            const st = stRef.current;
+            if (st.dragPointerId !== e.pointerId) return;
+            const dx = e.clientX - dragStartPtrX;
+            const dy = e.clientY - dragStartPtrY;
+            if (!dragMoved && Math.hypot(dx, dy) > 5) {
+              dragMoved = true;
+              st.dragging = true;
+              st.flight = null;
+              st.forcedJumpFrame = -1;
+              clearPropBeat(st);
+              if (st.resumeTimer) { clearTimeout(st.resumeTimer); st.resumeTimer = null; }
+              if (st.runningCount > 0 || st.compacting || st.pending || st.failed) {
+                st.suspendedWork = true;
+              }
+              setActiveProp(st, 'none');
+              st.animPhase = 'drag_dangle';
+              st.frameIdx = 0;
+              updateChipUi();
+            }
+            if (dragMoved) {
+              const stepVx = e.clientX - st.lastDragX;
+              st.lastDragX = e.clientX;
+              st.targetTilt = clamp(-stepVx * 1.15, -18, 18);
+              st.dragX = clamp(dragOriginX + dx, -10, window.innerWidth - spriteW + 10);
+              st.dragY = clamp(dragOriginY + dy, 4, window.innerHeight - spriteH - 6);
+              st.dragSamples.push({ x: st.dragX, y: st.dragY, t: performance.now() });
+              if (st.dragSamples.length > 8) st.dragSamples.shift();
+              applyActorPos();
+            }
+          }
+
+          function onPointerUp(e) {
+            if (stRef.current.dragPointerId !== e.pointerId) return;
+            releaseDrag(false);
+          }
+
+          function onPointerCancel(e) {
+            if (stRef.current.dragPointerId !== e.pointerId) return;
+            releaseDrag(true);
+          }
+
+          function onWindowBlur() {
+            if (stRef.current.dragPointerId >= 0) releaseDrag(true);
+          }
+
+          function onWinMouseMove(e) {
+            stRef.current.mouseX = e.clientX;
+            stRef.current.mouseY = e.clientY;
+          }
+
+          function onHover() {
+            const st = stRef.current;
+            if (st.dragging || st.flight || st.activeProp !== 'none') return;
+            st.idleTicks = 0;
+            if (st.isSnoozing) {
+              st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
+            } else if (st.runningCount === 0 && !st.pending && !st.failed && ['idle', 'walk_left', 'walk_right'].indexOf(st.animPhase) >= 0) {
+              st.animPhase = 'wave'; st.nextPhase = 'idle'; st.frameIdx = 0;
+            }
+          }
+
+          function onClick() {
+            const st = stRef.current;
+            if (performance.now() < st.suppressClickUntil) return;
+            if (st.dragging || st.flight || st.activeProp !== 'none') return;
+            st.idleTicks = 0;
+            if (st.isSnoozing) {
+              st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
+              return;
+            }
+            if (st.runningCount === 0 && !st.pending) {
+              st.animPhase = 'jump'; st.nextPhase = 'idle'; st.frameIdx = 0;
+            }
+          }
+
+          function onDoubleClick() {
+            const st = stRef.current;
+            if (performance.now() < st.suppressClickUntil) return;
+            if (st.dragging || st.flight || st.runningCount > 0 || st.compacting) return;
+            st.wantIdleHeadphones = false; setActiveProp(st, 'none');
+            st.animPhase = 'ready'; st.nextPhase = 'idle'; st.frameIdx = 0;
+          }
+
+          function onContextMenu(e) {
+            e.preventDefault();
+            const st = stRef.current;
+            if (st.dragging || st.flight || !hasSprite('rim_duck')) return;
+            st.animPhase = 'rim_duck';
+            st.nextPhase = st.activeProp === 'none' ? desiredBarePhase(st) : propLoopPhase(st.activeProp);
+            st.frameIdx = 0;
+          }
+
+          hitbox.addEventListener('pointerdown', onPointerDown);
+          hitbox.addEventListener('lostpointercapture', onPointerCancel);
+          hitbox.addEventListener('mouseenter', onHover);
+          hitbox.addEventListener('click', onClick);
+          hitbox.addEventListener('dblclick', onDoubleClick);
+          hitbox.addEventListener('contextmenu', onContextMenu);
+          window.addEventListener('mousemove', onWinMouseMove, { passive: true });
+          window.addEventListener('blur', onWindowBlur);
+
           function maybeStartCloud(st) {
             if (shared.cloudPlayed) return;
             if (!hasSprite('cloud_ride')) {
@@ -935,7 +1207,7 @@ window.__ModuleLoader__.load({
               return;
             }
             const tm0 = getTrackMetrics();
-            if (tm0.rect.width > 80 && tm0.rect.top > 60) {
+            if (tm0.visible && tm0.rect.width > 80 && tm0.rect.top > 60) {
               shared.cloudPlayed = true;
               const sx = Math.max(16, tm0.homeX - 220);
               const sy = Math.max(48, tm0.topY - 140);
@@ -952,18 +1224,16 @@ window.__ModuleLoader__.load({
             lastMoveTs = ts;
             stepParticles(dt);
 
-            if (canvasRef.current) {
-              if (st.dragging) {
-                st.dragTilt += (st.targetTilt - st.dragTilt) * Math.min(1, dt * 14);
-                st.targetTilt *= Math.pow(0.08, dt);
-                canvasRef.current.style.transform = 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
-              } else if (st.flight) {
-                st.dragTilt += ((st.flight.tilt || 0) - st.dragTilt) * Math.min(1, dt * 10);
-                canvasRef.current.style.transform = Math.abs(st.dragTilt) < 0.2 ? '' : 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
-              } else if (Math.abs(st.dragTilt) > 0.1) {
-                st.dragTilt *= Math.pow(0.01, dt);
-                canvasRef.current.style.transform = Math.abs(st.dragTilt) < 0.2 ? '' : 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
-              }
+            if (st.dragging) {
+              st.dragTilt += (st.targetTilt - st.dragTilt) * Math.min(1, dt * 14);
+              st.targetTilt *= Math.pow(0.08, dt);
+              canvas.style.transform = 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
+            } else if (st.flight) {
+              st.dragTilt += ((st.flight.tilt || 0) - st.dragTilt) * Math.min(1, dt * 10);
+              canvas.style.transform = Math.abs(st.dragTilt) < 0.2 ? '' : 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
+            } else if (Math.abs(st.dragTilt) > 0.1) {
+              st.dragTilt *= Math.pow(0.01, dt);
+              canvas.style.transform = Math.abs(st.dragTilt) < 0.2 ? '' : 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
             }
 
             if (st.flight && !st.dragging) {
@@ -976,17 +1246,19 @@ window.__ModuleLoader__.load({
 
             if (pureIdle && (st.animPhase === 'walk_left' || st.animPhase === 'walk_right')) {
               const tm = getTrackMetrics();
-              const span = Math.max(1, tm.maxLocalX - tm.minLocalX);
-              const speed = (st.roamState === 'return_home') ? 26 : 33;
-              const curLocal = tm.minLocalX + span * st.relX;
-              const nextLocal = clamp(curLocal + (st.animPhase === 'walk_right' ? speed * dt : -speed * dt), tm.minLocalX, tm.maxLocalX);
-              st.relX = (nextLocal - tm.minLocalX) / span;
-              if (st.roamState === 'stroll_out' && Math.abs(st.relX - st.strollTargetRel) < 0.025) {
-                st.roamState = 'stroll_pause'; st.animPhase = 'idle'; st.frameIdx = 0;
-                st.roamCooldown = 9 + Math.floor(Math.random() * 9);
-              } else if (st.roamState === 'return_home' && st.relX >= 0.992) {
-                st.relX = 1.0; st.roamState = 'home'; st.animPhase = 'idle'; st.frameIdx = 0;
-                st.roamCooldown = 11 + Math.floor(Math.random() * 11);
+              if (tm.visible) {
+                const span = Math.max(1, tm.maxX - tm.minX);
+                const speed = (st.roamState === 'return_home') ? 26 : 33;
+                const cur = tm.minX + span * st.relX;
+                const next = clamp(cur + (st.animPhase === 'walk_right' ? speed * dt : -speed * dt), tm.minX, tm.maxX);
+                st.relX = (next - tm.minX) / span;
+                if (st.roamState === 'stroll_out' && Math.abs(st.relX - st.strollTargetRel) < 0.025) {
+                  st.roamState = 'stroll_pause'; st.animPhase = 'idle'; st.frameIdx = 0;
+                  st.roamCooldown = 9 + Math.floor(Math.random() * 9);
+                } else if (st.roamState === 'return_home' && st.relX >= 0.992) {
+                  st.relX = 1.0; st.roamState = 'home'; st.animPhase = 'idle'; st.frameIdx = 0;
+                  st.roamCooldown = 11 + Math.floor(Math.random() * 11);
+                }
               }
             }
             applyActorPos();
@@ -1010,13 +1282,9 @@ window.__ModuleLoader__.load({
               : (ap === 'idle') ? 205
               : (ap === 'snooze') ? 230
               : 105;
-            if (ts - lastAnimTs < stepMs) return;
+            if (ts - lastAnimTs < stepMs || !ctx) return;
             lastAnimTs = ts;
 
-            const canvas = canvasRef.current;
-            if (!canvas) return;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) return;
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
             if (st.dragging) {
@@ -1162,229 +1430,25 @@ window.__ModuleLoader__.load({
 
           return () => {
             window.cancelAnimationFrame(rafId);
+            detachDragWinListeners();
             window.removeEventListener('mousemove', onWinMouseMove);
+            window.removeEventListener('blur', onWindowBlur);
+            hitbox.removeEventListener('pointerdown', onPointerDown);
+            hitbox.removeEventListener('lostpointercapture', onPointerCancel);
+            hitbox.removeEventListener('mouseenter', onHover);
+            hitbox.removeEventListener('click', onClick);
+            hitbox.removeEventListener('dblclick', onDoubleClick);
+            hitbox.removeEventListener('contextmenu', onContextMenu);
             const st = stRef.current;
             clearPropBeat(st);
             if (st.resumeTimer) clearTimeout(st.resumeTimer);
             if (st.completedTimer) clearTimeout(st.completedTimer);
-            if (pCvs && pCvs.parentNode) pCvs.parentNode.removeChild(pCvs);
+            if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
           };
         }, []);
 
-        function onHover() {
-          const st = stRef.current;
-          if (st.dragging || st.flight || st.activeProp !== 'none') return;
-          st.idleTicks = 0;
-          if (st.isSnoozing) {
-            st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
-          } else if (st.runningCount === 0 && !st.pending && !st.failed && ['idle', 'walk_left', 'walk_right'].indexOf(st.animPhase) >= 0) {
-            st.animPhase = 'wave'; st.nextPhase = 'idle'; st.frameIdx = 0;
-          }
-        }
-
-        function onClick() {
-          const st = stRef.current;
-          if (st.dragging || st.flight || st.activeProp !== 'none') return;
-          st.idleTicks = 0;
-          if (st.isSnoozing) {
-            st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
-            return;
-          }
-          if (st.runningCount === 0 && !st.pending) {
-            st.animPhase = 'jump'; st.nextPhase = 'idle'; st.frameIdx = 0;
-          }
-        }
-
-        function onDoubleClick() {
-          const st = stRef.current;
-          if (st.dragging || st.flight || st.runningCount > 0 || st.compacting) return;
-          st.wantIdleHeadphones = false; setActiveProp(st, 'none');
-          st.animPhase = 'ready'; st.nextPhase = 'idle'; st.frameIdx = 0;
-        }
-
-        function onContextMenu(e) {
-          e.preventDefault();
-          const st = stRef.current;
-          if (st.dragging || st.flight || !hasSprite('rim_duck')) return;
-          st.animPhase = 'rim_duck';
-          st.nextPhase = st.activeProp === 'none' ? desiredBarePhase(st) : propLoopPhase(st.activeProp);
-          st.frameIdx = 0;
-        }
-
-        function onMouseDown(e) {
-          if (e.button !== 0) return;
-          e.preventDefault();
-          const st = stRef.current;
-          const actor = actorRef.current;
-          if (!actor) return;
-          const ar = actor.getBoundingClientRect();
-          const sx = e.clientX;
-          const sy = e.clientY;
-          const ox = ar.left;
-          const oy = ar.top;
-          st.lastDragX = sx;
-          st.dragSamples = [{ x: ox, y: oy, t: performance.now() }];
-          let moved = false;
-
-          function onMove(ev) {
-            const dx = ev.clientX - sx;
-            const dy = ev.clientY - sy;
-            if (!moved && Math.hypot(dx, dy) > 5) {
-              moved = true; st.dragging = true; st.flight = null; st.forcedJumpFrame = -1;
-              clearPropBeat(st);
-              if (st.resumeTimer) { clearTimeout(st.resumeTimer); st.resumeTimer = null; }
-              if (st.runningCount > 0 || st.compacting || st.pending || st.failed) {
-                st.suspendedWork = true;
-              }
-              setActiveProp(st, 'none'); st.animPhase = 'drag_dangle'; st.frameIdx = 0;
-            }
-            if (moved) {
-              const vx = ev.clientX - st.lastDragX; st.lastDragX = ev.clientX;
-              st.targetTilt = clamp(-vx * 1.15, -18, 18);
-              st.dragX = clamp(ox + dx, -10, window.innerWidth - spriteW + 10);
-              st.dragY = clamp(oy + dy, 4, window.innerHeight - spriteH - 6);
-              st.dragSamples.push({ x: st.dragX, y: st.dragY, t: performance.now() });
-              if (st.dragSamples.length > 8) st.dragSamples.shift();
-            }
-          }
-
-          function onUp() {
-            window.removeEventListener('mousemove', onMove);
-            window.removeEventListener('mouseup', onUp);
-            st.targetTilt = 0;
-            if (moved) {
-              const tm = computeTrackMetrics(trackRef.current);
-              const vel = calcThrowVelocity(st.dragSamples, performance.now());
-              const distHome = Math.hypot(st.dragX - tm.homeX, st.dragY - tm.topY);
-              const overRim = (st.dragX >= tm.minX - 20 && st.dragX <= tm.maxX + 20);
-              const speed = Math.hypot(vel.vx, vel.vy);
-
-              setTimeout(() => { st.dragging = false; }, 24);
-              if (overRim && st.dragY <= tm.topY + 14 && st.dragY >= tm.topY - 125 && distHome <= 200 && speed < 320) {
-                st.flight = { kind: 'rim_drop', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, smokeAcc: 0, tilt: 0 };
-              } else if (distHome <= 165 && st.dragY >= tm.topY - 125 && st.dragY <= tm.topY + 95 && speed < 340) {
-                st.flight = { kind: 'short_fall', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, dur: 0.10, smokeAcc: 0, tilt: 0 };
-              } else {
-                st.flight = { kind: 'freefall', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, smokeAcc: 0, tilt: 0 };
-              }
-              st.animPhase = 'freefall'; st.frameIdx = 0; st.forcedJumpFrame = -1;
-            }
-          }
-
-          window.addEventListener('mousemove', onMove);
-          window.addEventListener('mouseup', onUp);
-        }
-
-        const trackStyle = placement === 'shell-overlay'
-          ? {
-              position: 'fixed',
-              left: 0,
-              right: 0,
-              bottom: '8px',
-              height: Math.round(16 * scale) + 'px',
-              pointerEvents: 'none',
-              overflow: 'visible',
-              zIndex: 40,
-            }
-          : placement === 'composer-dock'
-            ? {
-                position: 'relative',
-                width: 'calc(100% - 2 * var(--dsh-composer-side-clearance, 16px))',
-                maxWidth: 'var(--dsh-composer-card-max-width, 740px)',
-                margin: '0 auto calc(0px - var(--dsh-composer-stack-gap, 6px))',
-                height: '0px',
-                pointerEvents: 'none',
-                overflow: 'visible',
-                userSelect: 'none',
-                zIndex: 4,
-              }
-            : {
-                // Mounted inside InputBar `.overlayAnchor` (position:absolute; inset:0 0 auto; height:0) -> EXACT input-card top rim!
-                position: 'absolute',
-                left: 0,
-                right: 0,
-                top: 0,
-                height: '0px',
-                pointerEvents: 'none',
-                overflow: 'visible',
-                userSelect: 'none',
-                zIndex: 4,
-              };
-
-        const actorStyle = {
-          position: 'absolute',
-          bottom: (-Math.round((GRID_H - FEET_Y) * scale) + 1) + 'px',
-          left: '0px',
-          width: spriteW + 'px',
-          height: spriteH + 'px',
-          pointerEvents: 'none',
-          userSelect: 'none',
-        };
-
-        const hitboxStyle = {
-          position: 'absolute',
-          left: Math.round(10 * scale) + 'px',
-          top: Math.round(18 * scale) + 'px',
-          width: Math.round(25 * scale) + 'px',
-          height: Math.round(20 * scale) + 'px',
-          pointerEvents: 'auto',
-          cursor: 'grab',
-        };
-
-        const chipStyle = {
-          position: 'absolute',
-          left: Math.round(CENTER_X * scale) + 'px',
-          bottom: Math.round((GRID_H - HEAD_TOP_Y) * scale + 11) + 'px',
-          transform: 'translateX(-50%) translateY(0px)',
-          padding: '2px 7px',
-          borderRadius: '0px',
-          background: '#FEF3ED',
-          color: '#C56B4E',
-          fontFamily: 'ui-monospace, "Cascadia Mono", Consolas, monospace',
-          fontSize: '10.5px',
-          fontWeight: 600,
-          lineHeight: '15px',
-          letterSpacing: '0.02em',
-          whiteSpace: 'nowrap',
-          pointerEvents: 'none',
-          opacity: 0,
-          transition: 'opacity 140ms ease, transform 95ms ease-out',
-        };
-
-        const chipTailStyle = {
-          position: 'absolute',
-          left: '50%',
-          bottom: '-4px',
-          transform: 'translateX(-50%)',
-          width: '4px',
-          height: '2px',
-          background: '#E8A68F',
-          boxShadow: '0 -2px 0 0 #FEF3ED',
-        };
-
-        return h(
-          'div',
-          { ref: trackRef, style: trackStyle, 'aria-hidden': 'true' },
-          h(
-            'div',
-            { ref: actorRef, style: actorStyle },
-            h('div', { ref: chipRef, style: chipStyle }, h('span', null, ''), h('span', { ref: chipTailRef, style: chipTailStyle })),
-            h('canvas', {
-              ref: canvasRef,
-              width: spriteW,
-              height: spriteH,
-              style: { display: 'block', imageRendering: 'pixelated', width: spriteW + 'px', height: spriteH + 'px', pointerEvents: 'none', transformOrigin: '46% 52%' },
-            }),
-            h('div', {
-              style: hitboxStyle,
-              onMouseEnter: onHover,
-              onClick: onClick,
-              onDoubleClick: onDoubleClick,
-              onContextMenu: onContextMenu,
-              onMouseDown: onMouseDown,
-            })
-          )
-        );
+        // Render ONLY the 1px invisible anchor marker inside the DSH slot -> zero scroll/reflow impact!
+        return h('div', { ref: anchorRef, style: anchorStyle, 'aria-hidden': 'true' });
       };
     }
 
@@ -1395,7 +1459,6 @@ window.__ModuleLoader__.load({
         const slotKey = (rawPlacement === 'shell-overlay')
           ? 'shell.overlay'
           : (rawPlacement === 'composer-dock' ? 'conversation.input.dock' : 'conversation.input.overlay');
-        // Persisted across session switches inside one plugin lifetime; reset cleanly on plugin unload!
         const shared = { cloudPlayed: false, activeProp: 'none', relX: 1.0, roamState: 'home', high: 0, low: 0 };
         const Component = createClawdComponent(config || {}, shared);
         ctx.slots.inject(slotKey, () => ctx.slots.register({

@@ -1,4 +1,4 @@
-# Clawd Desktop Companion (`@local/clawd-pet` v2.0.1)
+# Clawd Desktop Companion (`@local/clawd-pet` v2.0.2)
 
 Official-style pixel-art **Clawd** companion inside DeepSeek Harness (`conversation.input.overlay`, anchored directly to the Composer input card's flat top border and strictly within its left/right edges, defaulting to the top-right corner).
 

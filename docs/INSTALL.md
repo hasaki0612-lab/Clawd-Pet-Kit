@@ -30,7 +30,7 @@ Google Antigravity 目前没有官方原生宠物导入入口，仓库提供两�
   unzip -o packs/clawd-antigravity-standalone-plugin.zip -d ~/.gemini/config/plugins/clawd-pet
   cd ~/.gemini/config/plugins/clawd-pet && chmod +x build.sh && ./build.sh --launch
   ```
-- **验证**：访问 `http://127.0.0.1:47831/health` 返回 `{"ok":true,"pet":"clawd","version":"2.0.1",...}`；显隐快捷键 `Win + Alt + C`（Windows）/ `⌥ + ⌘ + C`（macOS）。
+- **验证**：访问 `http://127.0.0.1:47831/health` 返回 `{"ok":true,"pet":"clawd","version":"2.0.2",...}`；显隐快捷键 `Win + Alt + C`（Windows）/ `⌥ + ⌘ + C`（macOS）。
 - **卸载**：右键 Clawd → **Quit Clawd**，删除 `~/.gemini/config/plugins/clawd-pet` 即可。
 
 ### 方案 B：Wlaeg 社区宠物资源包（`packs/clawd-antigravity-wlaeg-v3.zip`）
@@ -42,7 +42,7 @@ Google Antigravity 目前没有官方原生宠物导入入口，仓库提供两�
 
 ## 3. DeepSeek Harness
 
-- **安装包**：`packs/clawd-deepseek-harness-plugin.zip`（标准 Cordis 应用内插件 `@local/clawd-pet` v2.0.1）。
+- **安装包**：`packs/clawd-deepseek-harness-plugin.zip`（标准 Cordis 应用内插件 `@local/clawd-pet` v2.0.2）。
 - **效果**：默认挂在官方 `conversation.input.overlay`（直接贴合输入框卡片上边缘，严格限制在输入框左右边缘内、常驻右上角，零多余垂直留白），启动驾云入场一次，监听公开标准钩子（`useSessions` / `useSession` / `useSessionPendingInteraction` / `useTrajectory`）自动驱动一次性掏/收笔记本、多对话并发三球杂耍、实时清理上下文小扫把/耳机（可在 `cordis.patch.yml` 里设 `compactStyle: broom` 或 `headphones`，或将 `placement` 切换为 `shell-overlay`）、待机耳机摇摆、右键扒边探头、自然拖拽抛投物理与淡色 8-bit 像素状态栏。纯应用内 UI，零 DOM 注入、零抓日志。
 - **安装**：解压 ZIP 到本地目录（例如 `./.local-plugins/clawd-pet`），让 Agent 调 `plugin_manager` `install_bundle` 安装该绝对路径，或在 DeepSeek Harness 里打开 **Plugins → Add plugin** 选这个目录。
 - **停用 / 卸载**：直接在 **Plugins** 页面开关或移除，Cordis 会自动清理全部槽位、监听与计时器。

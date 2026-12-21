@@ -31,7 +31,7 @@ If the user supplied their own custom transparent `1536×2288` (`8×11`) PNG ins
      - Build and launch once:
        - Windows PowerShell: `cd "$env:USERPROFILE\.gemini\config\plugins\clawd-pet"; .\build.ps1 -Launch`
        - macOS: `cd ~/.gemini/config/plugins/clawd-pet && chmod +x build.sh && ./build.sh --launch`
-     - Verify `GET http://127.0.0.1:47831/health` returns HTTP 200 with `"pet":"clawd"` and `"version":"2.0.1"`. Provide `[Clawd Desktop Pet](customization://clawd-pet)` (never `plugin://`) so the user can view or toggle the plugin in Customizations, and remind them of `Win + Alt + C` (Windows) / `⌥ + ⌘ + C` (macOS) plus `Shift + Drag` (or right-click **Anchor Position → Nudge ±4px**) to calibrate the input-rim position while normal drags play the throw/glide physics.
+     - Verify `GET http://127.0.0.1:47831/health` returns HTTP 200 with `"pet":"clawd"` and `"version":"2.0.2"`. Provide `[Clawd Desktop Pet](customization://clawd-pet)` (never `plugin://`) so the user can view or toggle the plugin in Customizations, and remind them of `Win + Alt + C` (Windows) / `⌥ + ⌘ + C` (macOS) plus `Shift + Drag` (or right-click **Anchor Position → Nudge ±4px**) to calibrate the input-rim position while normal drags play the throw/glide physics.
    - **Alternative — Wlaeg v3 Resource Pack (`packs/clawd-antigravity-wlaeg-v3.zip`)** (use when the user already runs Wlaeg or explicitly asks for Wlaeg):
      - If `%USERPROFILE%\.antigravity-pet\pets` or `~/.antigravity-pet/pets` exists, extract `clawd/` there and call `POST http://127.0.0.1:47821/reload`, or tell the user the single manual click: choose `packs/clawd-antigravity-wlaeg-v3.zip` in Wlaeg **Desktop Pet Settings → Import .zip**.
 

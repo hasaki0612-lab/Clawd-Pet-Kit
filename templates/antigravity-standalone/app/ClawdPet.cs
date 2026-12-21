@@ -425,6 +425,7 @@ namespace ClawdStandalonePet
             _hitbox.MouseLeftButtonDown += OnSpriteMouseDown;
             _hitbox.MouseMove += OnSpriteMouseMove;
             _hitbox.MouseLeftButtonUp += OnSpriteMouseUp;
+            _hitbox.LostMouseCapture += OnSpriteLostMouseCapture;
             _hitbox.MouseDown += OnSpriteMiddleClick;
             _root.Children.Add(_hitbox);
 
@@ -800,7 +801,7 @@ namespace ClawdStandalonePet
                     if (path == "/health")
                     {
                         string resp = string.Format(
-                            "{{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.1\",\"mode\":\"standalone\",\"anchor\":\"{0}\",\"sessions\":{1}}}",
+                            "{{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.2\",\"mode\":\"standalone\",\"anchor\":\"{0}\",\"sessions\":{1}}}",
                             _anchorMode, _sessionCount);
                         WriteJson(ctx.Response, 200, resp);
                     }
@@ -1172,9 +1173,11 @@ namespace ClawdStandalonePet
             }
         }
 
-        private Point GetLogicalCursor(MouseEventArgs e)
+        private Point GetLogicalCursor()
         {
-            Point dev = PointToScreen(e.GetPosition(this));
+            // Use OS-global GetCursorPos (independent of Window.Left/Top) to eliminate WPF drag feedback oscillation!
+            POINT pt;
+            Point dev = GetCursorPos(out pt) ? new Point(pt.X, pt.Y) : new Point(0, 0);
             var src = PresentationSource.FromVisual(this);
             if (src != null && src.CompositionTarget != null)
             {
@@ -1186,30 +1189,43 @@ namespace ClawdStandalonePet
         private void OnSpriteMouseDown(object sender, MouseButtonEventArgs e)
         {
             _idleTicks = 0;
-            if (_flight != null) return;
 
-            if (e.ClickCount >= 2 && !HasWorkActive() && _activeProp == "none")
+            if (e.ClickCount >= 2 && _flight == null && !HasWorkActive() && _activeProp == "none")
             {
                 _dockEdge = null; _agentState = "idle";
                 _animPhase = "ready"; _nextPhase = "idle"; _frameIdx = 0;
                 return;
             }
 
-            _dragging = false;
             _shiftCalibrating = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift;
-            _dragStartScreen = GetLogicalCursor(e);
+            _dragStartScreen = GetLogicalCursor();
             _dragStartLeft = Left;
             _dragStartTop = Top;
             _lastDragX = Left;
             _dragSamples.Clear();
             _dragSamples.Add(new DragSample { X = Left, Y = Top, TMs = _clock.Elapsed.TotalMilliseconds });
+
+            if (_flight != null)
+            {
+                // Catch cleanly out of mid-air!
+                _flight = null;
+                _forcedJumpFrame = -1;
+                _dragging = true;
+                _animPhase = "drag_dangle";
+                _frameIdx = 0;
+                UpdateChip();
+            }
+            else
+            {
+                _dragging = false;
+            }
             _hitbox.CaptureMouse();
         }
 
         private void OnSpriteMouseMove(object sender, MouseEventArgs e)
         {
             if (!_hitbox.IsMouseCaptured || e.LeftButton != MouseButtonState.Pressed) return;
-            Point cur = GetLogicalCursor(e);
+            Point cur = GetLogicalCursor();
             double dx = cur.X - _dragStartScreen.X;
             double dy = cur.Y - _dragStartScreen.Y;
             if (!_dragging && Math.Sqrt(dx * dx + dy * dy) > 5.0)
@@ -1242,14 +1258,28 @@ namespace ClawdStandalonePet
             }
         }
 
-        private void OnSpriteMouseUp(object sender, MouseButtonEventArgs e)
+        private void OnSpriteLostMouseCapture(object sender, MouseEventArgs e)
         {
-            if (!_hitbox.IsMouseCaptured) return;
-            _hitbox.ReleaseMouseCapture();
-
+            // Only fires if capture was stolen externally (e.g. Alt+Tab) while still dragging!
             if (_dragging)
             {
                 _dragging = false;
+                _shiftCalibrating = false;
+                _targetTilt = 0.0;
+                LaunchReleasePhysics();
+            }
+        }
+
+        private void OnSpriteMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (!_hitbox.IsMouseCaptured) return;
+            // Clear _dragging BEFORE ReleaseMouseCapture so LostMouseCapture does not double-trigger!
+            bool wasDragging = _dragging;
+            _dragging = false;
+            _hitbox.ReleaseMouseCapture();
+
+            if (wasDragging)
+            {
                 _targetTilt = 0.0;
 
                 // Shift + Drag calibrates Antigravity input-rim height AND right edge directly & saves it
@@ -1832,7 +1862,7 @@ namespace ClawdStandalonePet
             _tiltRot.Angle = Math.Abs(_dragTilt) < 0.15 ? 0.0 : _dragTilt;
 
             if (_smokeDots.Count > 0) UpdateSmoke(dt);
-            if (_dragging || !string.IsNullOrEmpty(_dockEdge)) return;
+            if (_dragging || _hitbox.IsMouseCaptured || !string.IsNullOrEmpty(_dockEdge)) return;
 
             if (_anchorMode == "input-rim" && (now - _lastTrackScan).TotalMilliseconds >= 80)
             {

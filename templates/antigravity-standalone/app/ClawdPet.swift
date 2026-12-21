@@ -264,6 +264,7 @@ final class ClawdPetController: NSObject {
     }
 
     func beginDrag() {
+        cloudActive = false
         dragging = true
         if compacting || !activeSessions.isEmpty || agentState == "needs_input" || agentState == "blocked" {
             suspendedWork = true
@@ -534,7 +535,7 @@ final class ClawdPetController: NSObject {
                 let n = read(cfd, &buf, buf.count)
                 let req = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
                 if req.contains("GET /health") {
-                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.1\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
+                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.0.2\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
                     let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
                     _ = resp.withCString { write(cfd, $0, strlen($0)) }
                 } else if req.contains("POST /state") {
