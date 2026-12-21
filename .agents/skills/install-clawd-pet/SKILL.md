@@ -1,6 +1,6 @@
 ---
 name: install-clawd-pet
-description: Install Clawd desktop pet for ChatGPT Work (Dot), Google Antigravity (standalone hook plugin or Wlaeg v3 resource pack), or DeepSeek Harness (Cordis in-app plugin) directly from this repository's packs/ directory, or package a user-supplied 1536x2288 atlas.
+description: Install Clawd desktop pet v2.0 for ChatGPT Work (Dot), Google Antigravity (standalone hook plugin or Wlaeg v3 resource pack), or DeepSeek Harness (Cordis in-app plugin) directly from this repository's packs/ directory, or package a user-supplied 1536x2288 atlas.
 ---
 
 # Install Clawd Pet
@@ -9,11 +9,11 @@ Read [platform installation details](../../../docs/INSTALL.md) before acting. Ke
 
 ## Step 1: Select the Right Pack in `packs/`
 
-This repository includes four ready-to-install packages under `packs/`:
-- `packs/clawd-chatgpt-dot-v2.zip` — ChatGPT Work / Dot (`v2` `1536×2288` atlas)
-- `packs/clawd-antigravity-standalone-plugin.zip` — Google Antigravity standalone minimal hook plugin (default for Antigravity; perches along the input-box top rim with one-shot pull-out/stow laptop)
+This repository includes four ready-to-install v2.0 packages under `packs/`:
+- `packs/clawd-chatgpt-dot-v2.zip` — ChatGPT Work / Dot (`v2` `1536×2288` atlas, steady typing loop)
+- `packs/clawd-antigravity-standalone-plugin.zip` — Google Antigravity standalone minimal hook plugin v2.0 (default for Antigravity; cloud entrance, top-right input-rim roaming, Newtonian drag flights, multi-session 3-ball juggling, 0.3s broom/headphones compaction, aligned pixel status bar)
 - `packs/clawd-antigravity-wlaeg-v3.zip` — Google Antigravity resource pack for third-party `Wlaeg/antigravity-pet`
-- `packs/clawd-deepseek-harness-plugin.zip` — DeepSeek Harness Cordis in-app plugin (`@local/clawd-pet`, perches along Composer top rim)
+- `packs/clawd-deepseek-harness-plugin.zip` — DeepSeek Harness Cordis in-app plugin v2.0 (`@local/clawd-pet`, strictly within Composer top edge, top-right home, cloud entrance, Newtonian drag flights, multi-session juggling, broom/headphones cleanup, pixel status bar)
 
 If the user supplied their own custom transparent `1536×2288` (`8×11`) PNG instead of Clawd, run zero-dependency `python .agents/skills/install-clawd-pet/scripts/pack.py --help` (Python 3.8+ stdlib only, no Pillow needed) to build fresh platform packs.
 
@@ -26,12 +26,12 @@ If the user supplied their own custom transparent `1536×2288` (`8×11`) PNG ins
 
 2. **Google Antigravity** (detected by `~/.gemini/config/plugins`, Antigravity App/CLI, or user request):
    - Never call either option "Google native pet adoption".
-   - **Default — Standalone Minimal Clawd Plugin (`packs/clawd-antigravity-standalone-plugin.zip`)**:
+   - **Default — Standalone Minimal Clawd Plugin v2.0 (`packs/clawd-antigravity-standalone-plugin.zip`)**:
      - Extract to `%USERPROFILE%\.gemini\config\plugins\clawd-pet` (Windows) or `~/.gemini/config/plugins/clawd-pet` (macOS).
      - Build and launch once:
        - Windows PowerShell: `cd "$env:USERPROFILE\.gemini\config\plugins\clawd-pet"; .\build.ps1 -Launch`
        - macOS: `cd ~/.gemini/config/plugins/clawd-pet && chmod +x build.sh && ./build.sh --launch`
-     - Verify `GET http://127.0.0.1:47831/health` returns HTTP 200 with `"pet":"clawd"`, and remind the user of `Win + Alt + C` (Windows) / `⌥ + ⌘ + C` (macOS) plus dragging once onto the input-box top rim to save exact rim height if needed.
+     - Verify `GET http://127.0.0.1:47831/health` returns HTTP 200 with `"pet":"clawd"` and `"version":"2.0.0"`. Remind the user of `Win + Alt + C` (Windows) / `⌥ + ⌘ + C` (macOS), and that holding `Shift + Drag` (or right-click **Anchor Position → Nudge ±4px**) calibrates the exact input-rim height while normal drags play the fun throw/glide physics.
    - **Alternative — Wlaeg v3 Resource Pack (`packs/clawd-antigravity-wlaeg-v3.zip`)** (use when the user already runs Wlaeg or explicitly asks for Wlaeg):
      - If `%USERPROFILE%\.antigravity-pet\pets` or `~/.antigravity-pet/pets` exists, extract `clawd/` there and call `POST http://127.0.0.1:47821/reload`, or tell the user the single manual click: choose `packs/clawd-antigravity-wlaeg-v3.zip` in Wlaeg **Desktop Pet Settings → Import .zip**.
 

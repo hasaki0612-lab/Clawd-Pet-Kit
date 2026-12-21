@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: MIT-0
-// Official DeepSeek Harness Client Plugin (@local/clawd-pet).
-// Registers into `conversation.input.dock` (default: compact pet along top edge of Composer)
-// or `shell.overlay` (via Config.placement = 'shell-overlay').
-// Driven strictly by public `useSessionStatus` hook; zero DOM injection, zero log scraping.
+// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.0).
+// - Default slot: `conversation.input.dock` (strictly within Composer input-box left/right bounds,
+//   default home perched at top-right edge; switchable to `shell.overlay`).
+// - Driven strictly by public `useSessionStatus` hook; zero DOM injection, zero log scraping, 100% reversible.
+// - Features: startup cloud-riding entrance (original pixel tween), tightened zero-magnet Newtonian drag/release
+//   physics (short-distance parabolic hop, freefall -> parachute w/ collapsed chute, twin jetpack w/ parallel
+//   dotted smoke + brake + thruster drop-off, wings w/ aviator goggles), multi-session concurrency juggling
+//   (1 running -> typing, 2+ running -> 0.3s -> 3-ball juggling), 0.3s silky context compaction (broom/headphones),
+//   idle headphones chill groove, right-click rim peek-a-boo, and aligned soft-pastel 8-bit pixel status bar.
 window.__ModuleLoader__.load({
   id: '@local/clawd-pet',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
 
-    // Replaced by private bundle builder with clean 36x32 pixel frames, OR by pack.py with a user's 8x11 atlas PNG data URL.
+    // Replaced by production packager with 48x44 v3 sprite frames, OR by pack.py with a user's 8x11 atlas PNG data URL.
     const SPRITE_DATA = /*__SPRITE_DATA_PLACEHOLDER__*/ null;
     const ATLAS_DATA_URL = /*__ATLAS_DATA_URL_PLACEHOLDER__*/ null;
 
@@ -43,10 +48,62 @@ window.__ModuleLoader__.load({
       '2': '#BE684D',
       '3': '#000000',
       '4': '#8B8B8B',
+      '5': '#F5EFE6',
+      '6': '#D6D2CA',
+      '7': '#52565E',
+      '8': '#F59E0B',
+      '9': '#FDE047',
+      'a': '#A87852',
+      'b': '#E6C286',
+      'c': '#7EC99E',
+      'd': '#ECC46E',
+      'e': '#EB9274',
+      'f': '#C49C64',
     };
 
-    const SPINNER = ['\u00B7', '\u2722', '\u2733', '\u2736', '\u273B', '\u273D', '\u273D', '\u273B', '\u2736', '\u2733', '\u2722', '\u00B7'];
-    const VERBS = ['Clauding\u2026', 'Tinkering\u2026', 'Percolating\u2026', 'Cogitating\u2026', 'Brewing\u2026', 'Simmering\u2026'];
+    const SPINNER = ['\u00B7', '\u2722', '\u2733', '\u2736', '\u273B', '\u273D', '\u273B', '\u2736', '\u2733', '\u2722'];
+    const VERBS = ['Thinking\u2026', 'Cogitating\u2026', 'Clauding\u2026', 'Baking\u2026', 'Mulling\u2026', 'Pondering\u2026'];
+    const READY_LIFT = [0, 8, 9, 8, 0, 0];
+    const JUMP_LIFT = [0, 8, 9, 4, 0];
+
+    const GRID_W = (SPRITE_DATA && SPRITE_DATA.w) ? SPRITE_DATA.w : 48;
+    const GRID_H = (SPRITE_DATA && SPRITE_DATA.h) ? SPRITE_DATA.h : 44;
+    const CENTER_X = (SPRITE_DATA && SPRITE_DATA.centerX) ? SPRITE_DATA.centerX : 22;
+    const HEAD_TOP_Y = (SPRITE_DATA && SPRITE_DATA.headTopY) ? SPRITE_DATA.headTopY : 22;
+    const FEET_Y = (SPRITE_DATA && SPRITE_DATA.feetY) ? SPRITE_DATA.feetY : 36;
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    function calcThrowVelocity(samples, now) {
+      const recent = samples.filter((s) => now - s.t <= 85);
+      if (recent.length < 2) return { vx: 0, vy: 0 };
+      const a = recent[0];
+      const b = recent[recent.length - 1];
+      const dt = (b.t - a.t) / 1000;
+      if (dt < 0.008 || (now - b.t) > 65) return { vx: 0, vy: 0 };
+      return {
+        vx: clamp(((b.x - a.x) / dt) * 0.44, -320, 320),
+        vy: clamp(((b.y - a.y) / dt) * 0.44, -340, 260),
+      };
+    }
+
+    function makeBallisticHop(sx, sy, ex, ey, g) {
+      const grav = g || 1180;
+      const dx = ex - sx;
+      const dy = ey - sy;
+      const dist = Math.hypot(dx, dy);
+      const dur = clamp(0.32 + dist / 460, 0.32, 0.56);
+      const vy0 = (dy - 0.5 * grav * dur * dur) / dur;
+      const minPeakY = Math.min(sy, ey) - clamp(26 + dist * 0.14, 26, 56);
+      const reqVyUp = -Math.sqrt(Math.max(0, 2 * grav * (sy - minPeakY)));
+      if (vy0 > reqVyUp) {
+        const tUp = -reqVyUp / grav;
+        const tDown = Math.sqrt(Math.max(0.01, (2 * (ey - minPeakY)) / grav));
+        const totalT = clamp(tUp + tDown, 0.34, 0.68);
+        return { sx, sy, ex, ey, vx: dx / totalT, vy: reqVyUp, g: grav, t: 0, dur: totalT };
+      }
+      return { sx, sy, ex, ey, vx: dx / dur, vy: vy0, g: grav, t: 0, dur };
+    }
 
     function drawAtlasFrame(ctx, animName, idx, width, height, flipX) {
       if (!cachedAtlasImg || !cachedAtlasImg.complete || !cachedAtlasImg.naturalWidth) return false;
@@ -70,17 +127,16 @@ window.__ModuleLoader__.load({
 
     function drawSpriteFrame(ctx, grid, scale, flipX, animName, idx) {
       if (!grid && ATLAS_DATA_URL) {
-        if (drawAtlasFrame(ctx, animName || 'idle', idx || 0, Math.round(36 * scale), Math.round(32 * scale), flipX)) {
+        if (drawAtlasFrame(ctx, animName || 'idle', idx || 0, Math.round(GRID_W * scale), Math.round(GRID_H * scale), flipX)) {
           return;
         }
       }
       if (!grid) {
-        // Minimal MIT-0 placeholder dot when built without user artwork
         ctx.fillStyle = '#D87656';
-        ctx.fillRect(10 * scale, 16 * scale, 16 * scale, 12 * scale);
+        ctx.fillRect(14 * scale, 22 * scale, 16 * scale, 11 * scale);
         ctx.fillStyle = '#000000';
-        ctx.fillRect(13 * scale, 19 * scale, 2 * scale, 2 * scale);
-        ctx.fillRect(21 * scale, 19 * scale, 2 * scale, 2 * scale);
+        ctx.fillRect(17 * scale, 25 * scale, 2 * scale, 2 * scale);
+        ctx.fillRect(25 * scale, 25 * scale, 2 * scale, 2 * scale);
         return;
       }
       const rows = grid.length;
@@ -99,49 +155,92 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Reads multi-session running count + active session status strictly from public `useSessionStatus` snapshot
     function readDerivedStatus(snapshot, sessionId) {
-      const out = { running: false, pending: false, failed: false, completed: false };
+      const out = {
+        runningCount: 0,
+        running: false,
+        pending: false,
+        failed: false,
+        completed: false,
+        compacting: false,
+      };
       if (!snapshot) return out;
 
-      function absorb(rec) {
-        if (!rec || typeof rec !== 'object') return;
-        if (rec.running) out.running = true;
-        if (rec.pendingInteraction) out.pending = true;
-        if (rec.completionFailed) out.failed = true;
-        if (rec.completionUnread && !rec.completionFailed) out.completed = true;
+      function isCompactingRec(rec) {
+        if (!rec || typeof rec !== 'object') return false;
+        const p = String(rec.phase || rec.status || rec.activity || '').toLowerCase();
+        return Boolean(rec.compacting || rec.isCompacting || p.includes('compact') || p.includes('compress'));
       }
 
-      if (sessionId) {
-        if (typeof snapshot.get === 'function') {
-          absorb(snapshot.get(sessionId));
-          return out;
-        }
-        if (Object.prototype.hasOwnProperty.call(snapshot, sessionId)) {
-          absorb(snapshot[sessionId]);
-          return out;
-        }
-      }
-
-      if (typeof snapshot.values === 'function') {
-        for (const rec of snapshot.values()) absorb(rec);
+      const records = [];
+      if (typeof snapshot.forEach === 'function' && typeof snapshot.get === 'function') {
+        snapshot.forEach((v, k) => records.push([k, v]));
       } else if (typeof snapshot === 'object') {
-        for (const key of Object.keys(snapshot)) absorb(snapshot[key]);
+        for (const k of Object.keys(snapshot)) records.push([k, snapshot[k]]);
       }
+
+      let matchedCurrent = false;
+      for (let i = 0; i < records.length; i++) {
+        const key = records[i][0];
+        const rec = records[i][1];
+        if (!rec || typeof rec !== 'object') continue;
+        if (rec.running) out.runningCount++;
+        if (isCompactingRec(rec)) out.compacting = true;
+        if (sessionId && String(key) === String(sessionId)) {
+          matchedCurrent = true;
+          if (rec.pendingInteraction) out.pending = true;
+          if (rec.completionFailed) out.failed = true;
+          if (rec.completionUnread && !rec.completionFailed) out.completed = true;
+        }
+      }
+      if (!matchedCurrent) {
+        for (let i = 0; i < records.length; i++) {
+          const rec = records[i][1];
+          if (!rec || typeof rec !== 'object') continue;
+          if (rec.pendingInteraction) out.pending = true;
+          if (rec.completionFailed) out.failed = true;
+          if (rec.completionUnread && !rec.completionFailed) out.completed = true;
+        }
+      }
+      out.running = out.runningCount > 0;
       return out;
     }
 
-    function createClawdComponent(pluginConfig) {
+    function isDarkUi() {
+      try {
+        if (document.documentElement.classList.contains('dark')) return true;
+        const bg = window.getComputedStyle(document.body).backgroundColor || '';
+        const m = bg.match(/\d+/g);
+        if (m && m.length >= 3) {
+          const lum = 0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2]);
+          return lum < 120;
+        }
+        return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function createClawdComponent(pluginConfig, cordisCtx) {
       const placement = (pluginConfig && pluginConfig.placement === 'shell-overlay') ? 'shell-overlay' : 'input-dock';
       const roamEnabled = pluginConfig && typeof pluginConfig.roam === 'boolean' ? pluginConfig.roam : true;
       const showChip = pluginConfig && typeof pluginConfig.showStatusChip === 'boolean' ? pluginConfig.showStatusChip : true;
-      const scale = Math.max(1.5, Math.min(3, Number(pluginConfig && pluginConfig.scale) || 2));
+      const compactProp = (pluginConfig && pluginConfig.compactStyle === 'headphones') ? 'headphones' : 'broom';
+      const scale = clamp(Number(pluginConfig && pluginConfig.scale) || 2, 1.5, 3);
+      const ctxHook = cordisCtx && cordisCtx.uiSession && cordisCtx.uiSession.sessionStatus
+        && typeof cordisCtx.uiSession.sessionStatus.useSessionStatus === 'function'
+        ? cordisCtx.uiSession.sessionStatus.useSessionStatus
+        : null;
 
-      const spriteW = Math.round(36 * scale);
-      const spriteH = Math.round(32 * scale);
+      const spriteW = Math.round(GRID_W * scale);
+      const spriteH = Math.round(GRID_H * scale);
 
       return function ClawdPetView(props) {
         const sessionId = props && props.sessionId ? props.sessionId : undefined;
-        const useSessionStatus = props && typeof props.useSessionStatus === 'function' ? props.useSessionStatus : null;
+        const useSessionStatus = (props && typeof props.useSessionStatus === 'function')
+          ? props.useSessionStatus
+          : ctxHook;
         const statusSnapshot = useSessionStatus ? useSessionStatus((s) => s) : null;
         const derived = readDerivedStatus(statusSnapshot, sessionId);
 
@@ -149,25 +248,40 @@ window.__ModuleLoader__.load({
         const actorRef = React.useRef(null);
         const canvasRef = React.useRef(null);
         const chipRef = React.useRef(null);
+        const chipTailRef = React.useRef(null);
 
         const stRef = React.useRef({
-          running: false,
+          runningCount: 0,
           pending: false,
           failed: false,
           completed: false,
-          animPhase: 'idle',
+          compacting: false,
+          wantIdleHeadphones: false,
+          activeProp: 'none', // 'none' | 'laptop' | 'juggle' | 'broom' | 'headphones'
+          propBeatTimer: null,
+          animPhase: 'cloud_ride',
           nextPhase: 'idle',
           frameIdx: 0,
+          forcedJumpFrame: -1,
           typingCycles: 0,
-          hasLaptopOut: false,
           isSnoozing: false,
-          dockEdge: null,
-          petX: 48,
-          initializedX: false,
-          patrolDir: 0,
-          patrolTicks: 24,
+          relX: 1.0, // Default home = top-right corner of input box!
+          roamState: 'home', // 'home' | 'stroll_out' | 'stroll_pause' | 'return_home'
+          strollTargetRel: 1.0,
+          roamCooldown: 14,
+          strollHopsLeft: 0,
           idleTicks: 0,
+          chillTicks: 0,
           dragging: false,
+          dragTilt: 0,
+          targetTilt: 0,
+          lastDragX: 0,
+          dragSamples: [],
+          flight: null, // fixed-viewport coords while airborne (cloud / rim_drop / hop / freefall / parachute / jetpack / wings)
+          flightCounters: { high: 0, low: 0 },
+          suspendedWork: false,
+          resumeTimer: null,
+          cloudStarted: false,
           mouseX: -9999,
           mouseY: -9999,
           lastLookIdx: -1,
@@ -176,56 +290,109 @@ window.__ModuleLoader__.load({
           verbIdx: 0,
         });
 
-        // Synchronize live session status transitions (edge-triggered one-shot pull-out & stow!)
+        function hasSprite(name) {
+          return Boolean(SPRITE_DATA && SPRITE_DATA.anims && SPRITE_DATA.anims[name] && SPRITE_DATA.anims[name].length);
+        }
+
+        function propLoopPhase(p) {
+          return p === 'laptop' ? 'typing' : p === 'juggle' ? 'juggle' : p === 'broom' ? 'sweep' : p === 'headphones' ? 'headphones' : 'idle';
+        }
+        function propEnterPhase(p) {
+          return p === 'laptop' ? 'enter_laptop' : p === 'juggle' ? 'enter_juggle' : p === 'broom' ? 'enter_sweep' : p === 'headphones' ? 'enter_headphones' : 'idle';
+        }
+        function propExitPhase(p) {
+          return p === 'laptop' ? 'exit_laptop' : p === 'juggle' ? 'exit_juggle' : p === 'broom' ? 'exit_sweep' : p === 'headphones' ? 'exit_headphones' : 'idle';
+        }
+
+        function desiredProp(st) {
+          if (st.dragging || st.flight || st.suspendedWork) return 'none';
+          if (st.compacting && hasSprite('sweep')) return compactProp;
+          if (st.pending || st.failed || st.completed || st.isSnoozing) return 'none';
+          if (st.runningCount >= 2 && hasSprite('juggle')) return 'juggle';
+          if (st.runningCount >= 1) return 'laptop';
+          if (st.wantIdleHeadphones && hasSprite('headphones')) return 'headphones';
+          return 'none';
+        }
+
+        function desiredBarePhase(st) {
+          if (st.pending) return 'waiting';
+          if (st.failed) return 'blocked';
+          if (st.completed) return 'ready';
+          if (st.isSnoozing) return 'snooze';
+          return 'idle';
+        }
+
+        function clearPropBeat(st) {
+          if (st.propBeatTimer) { clearTimeout(st.propBeatTimer); st.propBeatTimer = null; }
+        }
+
+        function reconcile(st, instant) {
+          if (st.dragging || st.flight || st.suspendedWork) return;
+          const want = desiredProp(st);
+          if (st.activeProp === want) {
+            clearPropBeat(st);
+            const target = want === 'none' ? desiredBarePhase(st) : propLoopPhase(want);
+            if (want !== 'none') {
+              if (st.animPhase !== propEnterPhase(want) && st.animPhase !== target) {
+                st.animPhase = target; st.frameIdx = 0;
+              }
+            } else {
+              const playful = ['wave', 'jump', 'rim_duck', 'ta_da', 'jetpack_land', 'parachute_land', 'land_dust', 'cloud_hop', 'walk_left', 'walk_right', 'weights', 'stretch'];
+              if (!(target === 'idle' && playful.indexOf(st.animPhase) >= 0) && st.animPhase !== target) {
+                st.animPhase = target; st.frameIdx = 0;
+              }
+            }
+            return;
+          }
+          clearPropBeat(st);
+          if (st.activeProp !== 'none') {
+            const ex = propExitPhase(st.activeProp);
+            if (st.animPhase !== ex) { st.animPhase = ex; st.frameIdx = 0; }
+            return;
+          }
+          if (st.isSnoozing || st.animPhase === 'snooze') {
+            st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
+            return;
+          }
+          if (instant) {
+            st.activeProp = want;
+            st.animPhase = propEnterPhase(want);
+            st.frameIdx = 0;
+          } else {
+            st.animPhase = 'idle'; st.frameIdx = 0;
+            st.propBeatTimer = setTimeout(() => {
+              st.propBeatTimer = null;
+              if (st.dragging || st.flight || st.suspendedWork) return;
+              const lw = desiredProp(st);
+              if (lw !== 'none' && st.activeProp === 'none') {
+                st.activeProp = lw;
+                st.animPhase = propEnterPhase(lw);
+                st.frameIdx = 0;
+              }
+            }, 300);
+          }
+        }
+
+        // Sync live Cordis session status -> silky prop transitions!
         React.useEffect(() => {
           const st = stRef.current;
-          const prevRunning = st.running;
-          st.running = derived.running;
+          const prevCount = st.runningCount;
+          st.runningCount = derived.runningCount;
           st.pending = derived.pending;
           st.failed = derived.failed;
           st.completed = derived.completed;
+          st.compacting = derived.compacting;
 
-          if (derived.running && !prevRunning) {
-            st.idleTicks = 0;
-            st.patrolDir = 0;
-            st.dockEdge = null;
-            st.verbIdx = (st.verbIdx + 1) % VERBS.length;
-            if (st.isSnoozing) {
-              st.isSnoozing = false;
-              st.animPhase = 'stretch';
-              st.nextPhase = 'enter_laptop';
-              st.frameIdx = 0;
-            } else if (!st.hasLaptopOut) {
-              st.animPhase = 'enter_laptop';
-              st.frameIdx = 0;
-              st.hasLaptopOut = true;
-            } else {
-              st.animPhase = 'typing';
-            }
-          } else if (!derived.running && (prevRunning || st.hasLaptopOut)) {
-            st.patrolDir = 0;
+          if (derived.runningCount > 0 || derived.compacting || derived.pending || derived.failed) {
+            st.wantIdleHeadphones = false;
             st.isSnoozing = false;
-            const target = derived.pending ? 'waiting'
-              : derived.failed ? 'blocked'
-              : derived.completed ? 'ready'
-              : 'idle';
-            st.animPhase = 'exit_laptop';
-            st.nextPhase = target;
-            st.frameIdx = 0;
-            st.hasLaptopOut = false;
-          } else if (!derived.running) {
-            if (derived.pending && st.animPhase !== 'waiting') {
-              st.patrolDir = 0; st.isSnoozing = false; st.animPhase = 'waiting'; st.frameIdx = 0;
-            } else if (derived.failed && st.animPhase !== 'blocked') {
-              st.patrolDir = 0; st.isSnoozing = false; st.animPhase = 'blocked'; st.frameIdx = 0;
-            } else if (derived.completed && st.animPhase !== 'ready') {
-              st.patrolDir = 0; st.isSnoozing = false; st.animPhase = 'ready'; st.frameIdx = 0;
-            } else if (!derived.pending && !derived.failed && !derived.completed
-              && (st.animPhase === 'waiting' || st.animPhase === 'blocked')) {
-              st.animPhase = 'idle'; st.frameIdx = 0;
+            st.idleTicks = 0;
+            if (derived.runningCount > prevCount) {
+              st.verbIdx = (st.verbIdx + 1) % VERBS.length;
             }
           }
-        }, [derived.running, derived.pending, derived.failed, derived.completed]);
+          reconcile(st, prevCount === 0 && derived.runningCount > 0 && st.activeProp === 'none');
+        }, [derived.runningCount, derived.pending, derived.failed, derived.completed, derived.compacting]);
 
         React.useEffect(() => {
           let rafId = 0;
@@ -233,34 +400,107 @@ window.__ModuleLoader__.load({
           let lastAnimTs = 0;
           let lastSpinTs = 0;
 
+          // Lightweight click-through fixed particle canvas (cleaned up on Cordis disable/uninstall!)
+          const pCvs = document.createElement('canvas');
+          pCvs.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:58;image-rendering:pixelated;';
+          document.body.appendChild(pCvs);
+          const pCtx = pCvs.getContext('2d');
+          let particles = [];
+
+          function spawnParticle(x, y, size, color, life, vx, vy) {
+            particles.push({ x, y, size, color, life, maxLife: life, vx: vx || 0, vy: vy || 0 });
+          }
+
+          function stepParticles(dt) {
+            if (!pCtx) return;
+            const w = Math.max(1, window.innerWidth);
+            const hgt = Math.max(1, window.innerHeight);
+            if (pCvs.width !== w || pCvs.height !== hgt) { pCvs.width = w; pCvs.height = hgt; }
+            pCtx.clearRect(0, 0, w, hgt);
+            for (let i = particles.length - 1; i >= 0; i--) {
+              const p = particles[i];
+              p.life -= dt;
+              if (p.life <= 0) { particles.splice(i, 1); continue; }
+              p.x += p.vx * dt;
+              p.y += p.vy * dt;
+              pCtx.globalAlpha = clamp(p.life / p.maxLife, 0, 1) * 0.85;
+              pCtx.fillStyle = p.color;
+              pCtx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+            }
+            pCtx.globalAlpha = 1;
+          }
+
           function onWinMouseMove(e) {
             stRef.current.mouseX = e.clientX;
             stRef.current.mouseY = e.clientY;
           }
           window.addEventListener('mousemove', onWinMouseMove, { passive: true });
 
-          function getBounds() {
+          // Compute exact local & viewport track bounds strictly within input box left/right edges!
+          function getTrackMetrics() {
             const tr = trackRef.current;
-            const width = tr ? tr.clientWidth : window.innerWidth;
-            return { minX: 6, maxX: Math.max(6, width - spriteW - 6) };
+            const rect = tr ? tr.getBoundingClientRect() : { left: 0, right: window.innerWidth, bottom: window.innerHeight - 16, width: window.innerWidth };
+            const minLocalX = Math.round(14 - 11 * scale);
+            const maxLocalX = Math.max(minLocalX, Math.round(rect.width - 10 - 39 * scale));
+            const minX = rect.left + minLocalX;
+            const maxX = rect.left + maxLocalX;
+            const topY = Math.round(rect.bottom - FEET_Y * scale + 1);
+            return { rect, minLocalX, maxLocalX, minX, maxX, homeX: maxX, topY };
           }
 
-          function syncPosition() {
+          function applyActorPos() {
             const actor = actorRef.current;
             if (!actor) return;
-            const b = getBounds();
             const st = stRef.current;
-            if (!st.initializedX && b.maxX > 20) {
-              st.petX = Math.max(b.minX, b.maxX - 36);
-              st.initializedX = true;
-            }
-            if (st.dockEdge === 'left') {
-              actor.style.left = '0px';
-            } else if (st.dockEdge === 'right') {
-              actor.style.left = Math.round(b.maxX + 6) + 'px';
+            const tm = getTrackMetrics();
+            if (st.dragging || st.flight) {
+              const fx = st.flight ? st.flight.x : st.dragX;
+              const fy = st.flight ? st.flight.y : st.dragY;
+              actor.style.position = 'fixed';
+              actor.style.zIndex = '60';
+              actor.style.bottom = 'auto';
+              actor.style.left = Math.round(fx) + 'px';
+              actor.style.top = Math.round(fy) + 'px';
             } else {
-              st.petX = Math.max(b.minX, Math.min(b.maxX, st.petX));
-              actor.style.left = Math.round(st.petX) + 'px';
+              st.relX = clamp(st.relX, 0, 1);
+              const lx = tm.minLocalX + (tm.maxLocalX - tm.minLocalX) * st.relX;
+              actor.style.position = 'absolute';
+              actor.style.zIndex = '12';
+              actor.style.top = 'auto';
+              actor.style.bottom = (-Math.round((GRID_H - FEET_Y) * scale) + 1) + 'px';
+              actor.style.left = Math.round(lx) + 'px';
+            }
+          }
+
+          function setChipLift(px) {
+            const el = chipRef.current;
+            if (!el) return;
+            el.style.transform = 'translateX(-50%) translateY(' + (px ? ('-' + Math.round(px) + 'px') : '0px') + ')';
+          }
+
+          function applyChipTheme(tone) {
+            const el = chipRef.current;
+            const tail = chipTailRef.current;
+            if (!el) return;
+            const dark = isDarkUi();
+            const map = dark ? {
+              coral: ['#362723', '#D99982', '#F1B7A2', 'rgba(0,0,0,0.28)'],
+              green: ['#22322A', '#8EC9A7', '#ADE2C3', 'rgba(0,0,0,0.28)'],
+              red:   ['#362327', '#DF98A3', '#F1B3BD', 'rgba(0,0,0,0.28)'],
+              amber: ['#342E21', '#DEC084', '#F0D6A0', 'rgba(0,0,0,0.28)'],
+            } : {
+              coral: ['#FEF3ED', '#E8A68F', '#C56B4E', 'rgba(216,118,86,0.12)'],
+              green: ['#EFF9F2', '#97CFAF', '#3F8860', 'rgba(63,136,96,0.12)'],
+              red:   ['#FDF0F2', '#E6A0AB', '#BE5665', 'rgba(190,86,101,0.12)'],
+              amber: ['#FEF7E8', '#E3C280', '#A37224', 'rgba(163,114,36,0.12)'],
+            };
+            const pal = map[tone] || map.coral;
+            el.style.background = pal[0];
+            el.style.color = pal[2];
+            el.style.boxShadow = '0 -2px 0 0 ' + pal[1] + ', 0 2px 0 0 ' + pal[1] + ', -2px 0 0 0 ' + pal[1] + ', 2px 0 0 0 ' + pal[1] + ', 0 4px 0 0 ' + pal[3];
+            if (tail) {
+              tail.style.background = pal[1];
+              tail.style.boxShadow = '0 -2px 0 0 ' + pal[0];
             }
           }
 
@@ -268,32 +508,298 @@ window.__ModuleLoader__.load({
             const el = chipRef.current;
             if (!el) return;
             const st = stRef.current;
-            if (!showChip) {
+            if (!showChip || st.dragging || st.flight || st.suspendedWork) {
               el.style.opacity = '0';
               return;
             }
-            if (st.running) {
-              el.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' ' + VERBS[st.verbIdx % VERBS.length];
-              el.style.color = '#D87656';
-              el.style.borderColor = 'rgba(216,118,86,0.42)';
+            if (st.compacting) {
+              applyChipTheme('green');
+              el.firstChild.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' Compacting\u2026';
               el.style.opacity = '1';
             } else if (st.pending) {
-              el.textContent = '? Waiting';
-              el.style.color = '#D48A17';
-              el.style.borderColor = 'rgba(212,138,23,0.45)';
+              applyChipTheme('amber');
+              el.firstChild.textContent = '\u25AA Waiting';
               el.style.opacity = '1';
             } else if (st.failed) {
-              el.textContent = '\u23FA Error';
-              el.style.color = '#C93B4E';
-              el.style.borderColor = 'rgba(201,59,78,0.45)';
+              applyChipTheme('red');
+              el.firstChild.textContent = '\u25AA Error';
               el.style.opacity = '1';
             } else if (st.completed) {
-              el.textContent = '\u2713 Done';
-              el.style.color = '#26935E';
-              el.style.borderColor = 'rgba(38,147,94,0.45)';
+              applyChipTheme('green');
+              el.firstChild.textContent = '\u25AA Done';
+              el.style.opacity = '1';
+            } else if (st.runningCount >= 2) {
+              applyChipTheme('coral');
+              el.firstChild.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' Juggling \u00B7 ' + st.runningCount;
+              el.style.opacity = '1';
+            } else if (st.runningCount === 1) {
+              applyChipTheme('coral');
+              el.firstChild.textContent = SPINNER[st.spinIdx % SPINNER.length] + ' ' + VERBS[st.verbIdx % VERBS.length];
               el.style.opacity = '1';
             } else {
               el.style.opacity = '0';
+            }
+          }
+
+          function scheduleWorkResume(st) {
+            if (!st.suspendedWork) return;
+            if (st.resumeTimer) clearTimeout(st.resumeTimer);
+            st.resumeTimer = setTimeout(() => {
+              st.resumeTimer = null;
+              if (st.dragging || st.flight) return;
+              st.suspendedWork = false;
+              reconcile(st, true);
+              updateChipUi();
+            }, 700);
+          }
+
+          function finishFlight(st, kind, landX) {
+            const tm = getTrackMetrics();
+            st.flight = null;
+            st.forcedJumpFrame = -1;
+            const fx = (landX !== undefined) ? clamp(landX, tm.minX, tm.maxX) : tm.homeX;
+            const span = Math.max(1, tm.maxX - tm.minX);
+            st.relX = clamp((fx - tm.minX) / span, 0, 1);
+            if (Math.abs(fx - tm.homeX) > 16) {
+              st.roamState = 'stroll_pause'; st.roamCooldown = 5; st.strollHopsLeft = 0;
+            } else {
+              st.relX = 1.0;
+              st.roamState = 'home'; st.roamCooldown = 14; st.strollHopsLeft = 0;
+            }
+            st.idleTicks = 0;
+            setChipLift(0);
+            if (canvasRef.current) canvasRef.current.style.transform = '';
+            applyActorPos();
+
+            if (kind === 'cloud') {
+              st.animPhase = hasSprite('cloud_hop') ? 'cloud_hop' : 'idle';
+              st.nextPhase = 'idle'; st.frameIdx = 0;
+            } else if (kind === 'short_hop') {
+              st.animPhase = hasSprite('land_dust') ? 'land_dust' : 'idle';
+              st.nextPhase = 'idle'; st.frameIdx = 0;
+              if (st.suspendedWork) scheduleWorkResume(st);
+            } else if (kind === 'parachute') {
+              st.animPhase = hasSprite('parachute_land') ? 'parachute_land' : 'ta_da';
+              st.nextPhase = 'idle'; st.frameIdx = 0;
+              if (st.suspendedWork) scheduleWorkResume(st);
+            } else if (kind === 'jetpack') {
+              st.animPhase = hasSprite('jetpack_land') ? 'jetpack_land' : 'ta_da';
+              st.nextPhase = 'idle'; st.frameIdx = 0;
+              if (st.suspendedWork) scheduleWorkResume(st);
+            } else {
+              st.animPhase = hasSprite('ta_da') ? 'ta_da' : 'idle';
+              st.nextPhase = 'idle'; st.frameIdx = 0;
+              if (st.suspendedWork) scheduleWorkResume(st);
+            }
+            updateChipUi();
+          }
+
+          function stepFlight(st, dt) {
+            const fl = st.flight;
+            if (!fl) return;
+            const tm = getTrackMetrics();
+            const stageW = window.innerWidth;
+            const stageH = window.innerHeight;
+            const dark = isDarkUi();
+            const smokeColor = dark ? '#AEB5C2' : '#9CA3AF';
+            const cloudColor = dark ? '#EAE5DC' : '#DCD6CC';
+
+            fl.t += dt;
+
+            if (fl.kind === 'cloud') {
+              const p = Math.min(1, fl.t / fl.dur);
+              const e = 1 - Math.pow(1 - p, 3);
+              fl.x = fl.sx + (fl.ex - fl.sx) * e;
+              fl.y = fl.sy + (fl.ey - fl.sy) * e + Math.sin(p * Math.PI * 3) * 5 * (1 - p);
+              fl.tilt = 0;
+              fl.smokeAcc += dt;
+              if (fl.smokeAcc >= 0.085) {
+                fl.smokeAcc = 0;
+                spawnParticle(fl.x + 10 * scale, fl.y + 37 * scale + (Math.random() - 0.5) * 4, Math.max(3, Math.round(2 * scale)), cloudColor, 0.65, -18, 4);
+              }
+              st.animPhase = 'cloud_ride'; st.forcedJumpFrame = -1;
+              if (p >= 1) finishFlight(st, 'cloud', tm.homeX);
+              return;
+            }
+
+            if (fl.kind === 'rim_drop') {
+              fl.vy += 1320 * dt;
+              fl.vx *= Math.pow(0.035, dt);
+              fl.x = clamp(fl.x + fl.vx * dt, tm.minX - 18, tm.maxX + 18);
+              fl.y += fl.vy * dt;
+              fl.tilt = clamp(fl.vx * 0.03, -10, 10);
+              st.animPhase = fl.y < tm.topY - 6 ? 'freefall' : 'land_dust';
+              st.forcedJumpFrame = -1;
+              if (fl.y >= tm.topY) {
+                fl.y = tm.topY; fl.x = clamp(fl.x, tm.minX, tm.maxX);
+                fl.vx = 0; fl.vy = 0; fl.tilt = 0;
+                const sz = Math.max(3, Math.round(1.6 * scale));
+                spawnParticle(fl.x + 11 * scale, fl.y + 35 * scale, sz, smokeColor, 0.32, -26, -12);
+                spawnParticle(fl.x + 32 * scale, fl.y + 35 * scale, sz, smokeColor, 0.32, 26, -12);
+                if (Math.abs(fl.x - tm.homeX) <= 14) finishFlight(st, 'short_hop', fl.x);
+                else { fl.kind = 'hop_pause'; fl.t = 0; fl.pauseDur = 0.16; }
+              }
+              return;
+            }
+
+            if (fl.kind === 'short_fall') {
+              fl.vy += 1100 * dt;
+              fl.x = clamp(fl.x + fl.vx * dt, 4, stageW - spriteW - 4);
+              fl.y = clamp(fl.y + fl.vy * dt, 4, stageH - spriteH - 4);
+              fl.tilt = clamp(fl.vx * 0.03, -12, 12);
+              st.animPhase = 'freefall'; st.forcedJumpFrame = -1;
+              if (fl.t >= fl.dur) {
+                fl.kind = 'hop_arc'; fl.t = 0;
+                fl.hop = makeBallisticHop(fl.x, fl.y, tm.homeX, tm.topY, 1220);
+                st.animPhase = 'jump'; st.forcedJumpFrame = 0;
+              }
+              return;
+            }
+
+            if (fl.kind === 'hop_pause') {
+              fl.tilt = 0; st.animPhase = 'land_dust'; st.forcedJumpFrame = -1;
+              if (fl.t >= fl.pauseDur) {
+                const rem = tm.homeX - fl.x;
+                const stepX = Math.abs(rem) > 110 ? fl.x + Math.sign(rem) * Math.min(92, Math.abs(rem) * 0.52) : tm.homeX;
+                fl.kind = 'hop_arc'; fl.t = 0;
+                fl.hop = makeBallisticHop(fl.x, fl.y, stepX, tm.topY, 1220);
+                st.animPhase = 'jump'; st.forcedJumpFrame = 0;
+              }
+              return;
+            }
+
+            if (fl.kind === 'hop_arc') {
+              const h = fl.hop;
+              h.t += dt;
+              const tC = Math.min(h.t, h.dur);
+              fl.x = h.sx + h.vx * tC;
+              fl.y = h.sy + h.vy * tC + 0.5 * h.g * tC * tC;
+              const u = tC / h.dur;
+              st.animPhase = 'jump';
+              st.forcedJumpFrame = u < 0.14 ? 0 : u < 0.45 ? 1 : u < 0.68 ? 2 : u < 0.92 ? 3 : 4;
+              fl.tilt = clamp(h.vx * 0.025, -8, 8) * (1 - u * 0.5);
+              if (h.t >= h.dur) {
+                fl.x = h.ex; fl.y = h.ey; fl.tilt = 0;
+                const sz = Math.max(3, Math.round(1.6 * scale));
+                spawnParticle(fl.x + 11 * scale, fl.y + 35 * scale, sz, smokeColor, 0.34, -26, -12);
+                spawnParticle(fl.x + 32 * scale, fl.y + 35 * scale, sz, smokeColor, 0.34, 26, -12);
+                if (Math.abs(fl.x - tm.homeX) > 12) {
+                  fl.kind = 'hop_pause'; fl.t = 0; fl.pauseDur = 0.13;
+                } else {
+                  finishFlight(st, 'short_hop', tm.homeX);
+                }
+              }
+              return;
+            }
+
+            if (fl.kind === 'freefall') {
+              fl.vy += 1040 * dt;
+              fl.vx *= Math.pow(0.28, dt);
+              fl.x += fl.vx * dt;
+              fl.y += fl.vy * dt;
+              if (fl.x < 4) { fl.x = 4; fl.vx = Math.abs(fl.vx) * 0.4; }
+              if (fl.x > stageW - spriteW - 4) { fl.x = stageW - spriteW - 4; fl.vx = -Math.abs(fl.vx) * 0.4; }
+              if (fl.y < 4) { fl.y = 4; fl.vy = Math.abs(fl.vy) * 0.3; }
+              if (fl.y > stageH - spriteH - 6) { fl.y = stageH - spriteH - 6; fl.vy = -Math.abs(fl.vy) * 0.25; }
+              fl.tilt = clamp(fl.vx * 0.04, -14, 14);
+              st.animPhase = 'freefall'; st.forcedJumpFrame = -1;
+
+              const overRim = (fl.x >= tm.minX - 18 && fl.x <= tm.maxX + 18);
+              if (overRim && fl.vy > 0 && fl.y >= tm.topY && fl.y <= tm.topY + 26) {
+                fl.y = tm.topY; fl.x = clamp(fl.x, tm.minX, tm.maxX);
+                fl.vx = 0; fl.vy = 0; fl.tilt = 0;
+                if (Math.abs(fl.x - tm.homeX) <= 14) finishFlight(st, 'short_hop', fl.x);
+                else { fl.kind = 'hop_pause'; fl.t = 0; fl.pauseDur = 0.16; }
+                return;
+              }
+
+              if (fl.t >= 0.19 && (fl.vy >= 25 || fl.t >= 0.28)) {
+                const strictlyHigh = fl.y < tm.topY - 58;
+                const chosen = strictlyHigh
+                  ? ['parachute', 'wings', 'jetpack'][st.flightCounters.high++ % 3]
+                  : ['jetpack', 'wings'][st.flightCounters.low++ % 2];
+                fl.kind = chosen; fl.t = 0; fl.phase = 'cruise'; fl.smokeAcc = 0;
+                if (chosen === 'parachute') fl.vy = Math.min(fl.vy, 110);
+                st.animPhase = chosen;
+              }
+              return;
+            }
+
+            if (fl.kind === 'parachute') {
+              fl.vy += (86 - fl.vy) * Math.min(1, dt * 7.5);
+              const dx = tm.homeX - fl.x;
+              const steerGain = fl.t > 2.8 ? 2.3 : 1.35;
+              const targetVx = clamp(dx * steerGain, -125, 125) + Math.sin(fl.t * 3.6) * 24;
+              fl.vx += (targetVx - fl.vx) * Math.min(1, dt * 4.6);
+              fl.x = clamp(fl.x + fl.vx * dt, 4, stageW - spriteW - 4);
+              fl.y += fl.vy * dt;
+              fl.tilt = clamp(-fl.vx * 0.075, -10, 10);
+              st.animPhase = 'parachute'; st.forcedJumpFrame = -1;
+              if (fl.y >= tm.topY) {
+                fl.y = tm.topY; fl.tilt = 0;
+                finishFlight(st, 'parachute', clamp(fl.x, tm.minX, tm.maxX));
+              }
+              return;
+            }
+
+            if (fl.kind === 'jetpack') {
+              const overY = tm.topY - 46;
+              if (fl.phase === 'cruise' && (Math.hypot(tm.homeX - fl.x, overY - fl.y) < 34 || fl.t > 2.3)) {
+                fl.phase = 'approach';
+              }
+              const tx = tm.homeX;
+              const ty = fl.phase === 'cruise' ? overY : (tm.topY - 3);
+              const kP = fl.phase === 'cruise' ? 6.8 : 9.4;
+              const kD = fl.phase === 'cruise' ? 4.4 : 6.0;
+              const ax = clamp((tx - fl.x) * kP - fl.vx * kD, -860, 860);
+              const ay = clamp((ty - fl.y) * (kP + 0.6) - fl.vy * (kD + 0.4), -860, 860);
+              fl.vx = clamp(fl.vx + ax * dt, -360, 360);
+              fl.vy = clamp(fl.vy + ay * dt, -360, 360);
+              fl.x += fl.vx * dt; fl.y += fl.vy * dt;
+              fl.tilt = clamp(fl.vx * 0.045, -15, 15);
+              fl.smokeAcc += dt;
+              if (fl.smokeAcc >= 0.036) {
+                fl.smokeAcc = 0;
+                const sz = Math.max(3, Math.round(1.8 * scale));
+                spawnParticle(fl.x + 12 * scale - sz / 2, fl.y + 37 * scale, sz, smokeColor, 1.2, -fl.vx * 0.04, 5);
+                spawnParticle(fl.x + 31 * scale - sz / 2, fl.y + 37 * scale, sz, smokeColor, 1.2, -fl.vx * 0.04, 5);
+              }
+              st.animPhase = 'jetpack'; st.forcedJumpFrame = -1;
+              if ((fl.phase === 'approach' && Math.hypot(tm.homeX - fl.x, tm.topY - fl.y) < 20 && Math.hypot(fl.vx, fl.vy) < 165) || fl.t > 3.2) {
+                fl.kind = 'jetpack_brake'; fl.t = 0; fl.brakeDur = 0.18; fl.tilt = 0;
+                st.animPhase = 'jetpack_brake';
+              }
+              return;
+            }
+
+            if (fl.kind === 'jetpack_brake') {
+              fl.x += (tm.homeX - fl.x) * Math.min(1, dt * 12);
+              fl.y += (tm.topY - 3 - fl.y) * Math.min(1, dt * 10);
+              fl.tilt = 0; st.animPhase = 'jetpack_brake'; st.forcedJumpFrame = -1;
+              if (fl.t >= fl.brakeDur) finishFlight(st, 'jetpack', tm.homeX);
+              return;
+            }
+
+            if (fl.kind === 'wings') {
+              const overY = tm.topY - 32;
+              if (fl.phase === 'cruise' && (Math.hypot(tm.homeX - fl.x, overY - fl.y) < 34 || fl.t > 2.4)) {
+                fl.phase = 'approach';
+              }
+              const tx = tm.homeX;
+              const ty = fl.phase === 'cruise' ? overY : tm.topY;
+              const kP = fl.phase === 'cruise' ? 5.4 : 7.8;
+              const kD = fl.phase === 'cruise' ? 4.0 : 5.5;
+              const flapBeat = -Math.sin(fl.t * 14.0) * 50;
+              const ax = clamp((tx - fl.x) * kP - fl.vx * kD, -640, 640);
+              const ay = clamp((ty - fl.y) * (kP + 0.5) - fl.vy * kD + flapBeat, -640, 640);
+              fl.vx = clamp(fl.vx + ax * dt, -290, 290);
+              fl.vy = clamp(fl.vy + ay * dt, -290, 290);
+              fl.x += fl.vx * dt; fl.y += fl.vy * dt;
+              fl.tilt = clamp(fl.vx * 0.04, -13, 13);
+              st.animPhase = 'wings'; st.forcedJumpFrame = -1;
+              if (Math.hypot(tm.homeX - fl.x, tm.topY - fl.y) < 18 || fl.t > 3.4) {
+                finishFlight(st, 'wings', tm.homeX);
+              }
             }
           }
 
@@ -302,30 +808,19 @@ window.__ModuleLoader__.load({
             if (!canvas) return -1;
             const st = stRef.current;
             const r = canvas.getBoundingClientRect();
-            const cx = r.left + r.width * 0.5;
-            const cy = r.top + r.height * 0.58;
-            const dx = st.mouseX - cx;
-            const dy = st.mouseY - cy;
+            const dx = st.mouseX - (r.left + CENTER_X * scale);
+            const dy = st.mouseY - (r.top + (HEAD_TOP_Y + 5) * scale);
             const dist = Math.hypot(dx, dy);
-            if (dist < 22 || dist > 380) {
-              st.lastLookIdx = -1;
-              return -1;
-            }
+            if (dist < 22 || dist > 380) { st.lastLookIdx = -1; return -1; }
             let deg = Math.atan2(dy, dx) * 180 / Math.PI;
             if (deg < 0) deg += 360;
             const cand = Math.round(deg / 22.5) % 16;
             if (st.lastLookIdx >= 0 && cand !== st.lastLookIdx) {
-              const prevCenter = st.lastLookIdx * 22.5;
-              let diff = Math.abs(deg - prevCenter);
+              let diff = Math.abs(deg - st.lastLookIdx * 22.5);
               if (diff > 180) diff = 360 - diff;
-              if (diff < 16.25 || (now - st.lastLookTs) < 60) {
-                return st.lastLookIdx;
-              }
+              if (diff < 16.25 || (now - st.lastLookTs) < 60) return st.lastLookIdx;
             }
-            if (cand !== st.lastLookIdx) {
-              st.lastLookIdx = cand;
-              st.lastLookTs = now;
-            }
+            if (cand !== st.lastLookIdx) { st.lastLookIdx = cand; st.lastLookTs = now; }
             return st.lastLookIdx;
           }
 
@@ -337,13 +832,26 @@ window.__ModuleLoader__.load({
           }
 
           function countOf(name) {
-            if (SPRITE_DATA && SPRITE_DATA.anims && SPRITE_DATA.anims[name]) {
-              return SPRITE_DATA.anims[name].length;
-            }
-            if (ATLAS_DATA_URL && ATLAS_ROW_MAP[name]) {
-              return ATLAS_ROW_MAP[name][1];
-            }
+            if (SPRITE_DATA && SPRITE_DATA.anims && SPRITE_DATA.anims[name]) return SPRITE_DATA.anims[name].length;
+            if (ATLAS_DATA_URL && ATLAS_ROW_MAP[name]) return ATLAS_ROW_MAP[name][1];
             return 1;
+          }
+
+          // Trigger startup cloud-riding entrance once mounted with valid geometry!
+          const st0 = stRef.current;
+          if (!st0.cloudStarted && hasSprite('cloud_ride')) {
+            st0.cloudStarted = true;
+            const tm0 = getTrackMetrics();
+            if (tm0.rect.width > 40) {
+              const sx = Math.max(16, tm0.homeX - 220);
+              const sy = Math.max(48, tm0.topY - 140);
+              st0.flight = { kind: 'cloud', sx, sy, ex: tm0.homeX, ey: tm0.topY - 4, x: sx, y: sy, t: 0, dur: 1.75, smokeAcc: 0, tilt: 0 };
+              st0.animPhase = 'cloud_ride';
+            } else {
+              st0.animPhase = 'idle';
+            }
+          } else if (!hasSprite('cloud_ride')) {
+            st0.animPhase = 'idle';
           }
 
           function loop(ts) {
@@ -351,16 +859,46 @@ window.__ModuleLoader__.load({
             const st = stRef.current;
             const dt = Math.min(0.05, Math.max(0, (ts - lastMoveTs) / 1000));
             lastMoveTs = ts;
+            stepParticles(dt);
 
-            const freeIdle = !st.running && !st.pending && !st.failed && !st.completed && !st.isSnoozing && !st.dockEdge;
-            if (!st.dragging && roamEnabled && freeIdle && (st.animPhase === 'walk_right' || st.animPhase === 'walk_left')) {
-              const b = getBounds();
-              const speed = 34; // calm px/sec along composer top edge
-              st.petX += (st.animPhase === 'walk_right' ? speed * dt : -speed * dt);
-              if (st.petX <= b.minX) { st.petX = b.minX; st.animPhase = 'walk_right'; st.patrolDir = 1; }
-              if (st.petX >= b.maxX) { st.petX = b.maxX; st.animPhase = 'walk_left'; st.patrolDir = -1; }
+            if (canvasRef.current) {
+              if (st.dragging) {
+                st.dragTilt += (st.targetTilt - st.dragTilt) * Math.min(1, dt * 14);
+                st.targetTilt *= Math.pow(0.08, dt);
+                canvasRef.current.style.transform = 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
+              } else if (st.flight) {
+                st.dragTilt += ((st.flight.tilt || 0) - st.dragTilt) * Math.min(1, dt * 10);
+                canvasRef.current.style.transform = Math.abs(st.dragTilt) < 0.2 ? '' : 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
+              } else if (Math.abs(st.dragTilt) > 0.1) {
+                st.dragTilt *= Math.pow(0.01, dt);
+                canvasRef.current.style.transform = Math.abs(st.dragTilt) < 0.2 ? '' : 'rotate(' + st.dragTilt.toFixed(1) + 'deg)';
+              }
             }
-            syncPosition();
+
+            if (st.flight && !st.dragging) {
+              stepFlight(st, dt);
+            }
+
+            const pureIdle = !st.dragging && !st.flight && !st.suspendedWork && !st.propBeatTimer
+              && !st.compacting && st.runningCount === 0 && !st.pending && !st.failed && !st.completed
+              && !st.isSnoozing && st.activeProp === 'none';
+
+            if (pureIdle && (st.animPhase === 'walk_left' || st.animPhase === 'walk_right')) {
+              const tm = getTrackMetrics();
+              const span = Math.max(1, tm.maxLocalX - tm.minLocalX);
+              const speed = (st.roamState === 'return_home') ? 26 : 33;
+              const curLocal = tm.minLocalX + span * st.relX;
+              const nextLocal = clamp(curLocal + (st.animPhase === 'walk_right' ? speed * dt : -speed * dt), tm.minLocalX, tm.maxLocalX);
+              st.relX = (nextLocal - tm.minLocalX) / span;
+              if (st.roamState === 'stroll_out' && Math.abs(st.relX - st.strollTargetRel) < 0.025) {
+                st.roamState = 'stroll_pause'; st.animPhase = 'idle'; st.frameIdx = 0;
+                st.roamCooldown = 9 + Math.floor(Math.random() * 9);
+              } else if (st.roamState === 'return_home' && st.relX >= 0.992) {
+                st.relX = 1.0; st.roamState = 'home'; st.animPhase = 'idle'; st.frameIdx = 0;
+                st.roamCooldown = 11 + Math.floor(Math.random() * 11);
+              }
+            }
+            applyActorPos();
 
             if (ts - lastSpinTs >= 120) {
               lastSpinTs = ts;
@@ -368,11 +906,19 @@ window.__ModuleLoader__.load({
               updateChipUi();
             }
 
-            const stepMs = (st.animPhase === 'enter_laptop' || st.animPhase === 'exit_laptop') ? 92
-              : (st.animPhase === 'typing') ? 95
-              : (st.animPhase === 'idle') ? 220
-              : (st.animPhase === 'snooze' || st.animPhase === 'lurk') ? 230
-              : 110;
+            const ap = st.animPhase;
+            const stepMs = (ap === 'jump' && st.forcedJumpFrame >= 0) ? 30
+              : (ap.indexOf('enter_') === 0 || ap.indexOf('exit_') === 0) ? 88
+              : (ap === 'juggle') ? 76
+              : (ap === 'typing' || ap === 'sweep') ? 94
+              : (ap === 'jetpack' || ap === 'jetpack_brake' || ap === 'freefall') ? 75
+              : (ap === 'wings') ? 88
+              : (ap === 'headphones') ? 135
+              : (ap === 'parachute' || ap === 'cloud_ride' || ap === 'ta_da' || ap === 'jetpack_land' || ap === 'parachute_land') ? 115
+              : (ap === 'rim_duck' || ap === 'weights') ? 140
+              : (ap === 'idle') ? 205
+              : (ap === 'snooze') ? 230
+              : 105;
             if (ts - lastAnimTs < stepMs) return;
             lastAnimTs = ts;
 
@@ -383,62 +929,99 @@ window.__ModuleLoader__.load({
             ctx.clearRect(0, 0, canvas.width, canvas.height);
 
             if (st.dragging) {
-              drawSpriteFrame(ctx, frameOf('jump', 1 + (st.frameIdx % 2)), scale, false, 'jump', 1 + (st.frameIdx % 2));
+              const nm = hasSprite('drag_dangle') ? 'drag_dangle' : 'jump';
+              drawSpriteFrame(ctx, frameOf(nm, st.frameIdx), scale, false, nm, st.frameIdx);
               st.frameIdx++;
               return;
             }
 
-            if (freeIdle && (st.animPhase === 'idle' || st.animPhase === 'walk_left' || st.animPhase === 'walk_right')) {
+            if (pureIdle && st.animPhase === 'idle') {
               st.idleTicks++;
-              if (roamEnabled) {
-                st.patrolTicks--;
-                if (st.patrolTicks <= 0) {
-                  if (st.patrolDir === 0) {
-                    st.patrolDir = Math.random() < 0.5 ? -1 : 1;
-                    st.animPhase = st.patrolDir > 0 ? 'walk_right' : 'walk_left';
-                    st.patrolTicks = 16 + Math.floor(Math.random() * 22);
-                  } else {
-                    st.patrolDir = 0;
-                    st.animPhase = 'idle';
-                    st.patrolTicks = 18 + Math.floor(Math.random() * 20);
+              if (roamEnabled || st.roamState === 'stroll_pause') {
+                st.roamCooldown--;
+                if (st.roamCooldown <= 0) {
+                  if (st.roamState === 'home' && roamEnabled) {
+                    const r = Math.random();
+                    if (r < 0.22 && hasSprite('headphones')) {
+                      st.wantIdleHeadphones = true; st.chillTicks = 48;
+                      reconcile(st, true);
+                    } else if (r < 0.30 && hasSprite('weights')) {
+                      st.animPhase = 'weights'; st.nextPhase = 'idle'; st.frameIdx = 0;
+                      st.roamCooldown = 12 + Math.floor(Math.random() * 10);
+                    } else {
+                      st.strollTargetRel = 0.06 + Math.random() * 0.76;
+                      st.strollHopsLeft = Math.random() < 0.45 ? 1 : 0;
+                      st.roamState = 'stroll_out';
+                      st.animPhase = (st.strollTargetRel < st.relX) ? 'walk_left' : 'walk_right';
+                      st.frameIdx = 0;
+                    }
+                  } else if (st.roamState === 'stroll_pause') {
+                    if (roamEnabled && st.strollHopsLeft > 0) {
+                      st.strollHopsLeft--;
+                      st.strollTargetRel = 0.08 + Math.random() * 0.78;
+                      if (Math.abs(st.strollTargetRel - st.relX) < 0.12) st.strollTargetRel = st.relX > 0.45 ? 0.18 : 0.72;
+                      st.roamState = 'stroll_out';
+                      st.animPhase = (st.strollTargetRel < st.relX) ? 'walk_left' : 'walk_right';
+                      st.frameIdx = 0;
+                    } else {
+                      st.roamState = 'return_home'; st.animPhase = 'walk_right'; st.frameIdx = 0;
+                    }
                   }
                 }
               }
-              if (st.idleTicks > 340 && st.patrolDir === 0) {
-                st.isSnoozing = true;
-                st.animPhase = 'snooze';
-                st.frameIdx = 0;
+              if (st.idleTicks > 300 && st.roamState === 'home') {
+                st.isSnoozing = true; st.animPhase = 'snooze'; st.frameIdx = 0;
+              }
+            } else if (st.wantIdleHeadphones && !st.compacting && st.runningCount === 0 && st.animPhase === 'headphones') {
+              st.chillTicks--;
+              if (st.chillTicks <= 0) {
+                st.wantIdleHeadphones = false; st.roamCooldown = 14;
+                reconcile(st, false);
               }
             }
 
             let grid = null;
             let activeName = st.animPhase;
             let activeIdx = st.frameIdx;
-            const flipX = (st.dockEdge === 'right' && st.animPhase === 'lurk');
 
-            if (st.animPhase === 'enter_laptop') {
-              const n = countOf('enter_laptop');
+            if (ap === 'enter_laptop' || ap === 'enter_juggle' || ap === 'enter_sweep' || ap === 'enter_headphones') {
+              const n = countOf(ap);
               activeIdx = Math.min(st.frameIdx, n - 1);
-              grid = frameOf('enter_laptop', activeIdx);
+              grid = frameOf(ap, activeIdx);
               st.frameIdx++;
-              if (st.frameIdx >= n) { st.animPhase = 'typing'; st.frameIdx = 0; st.typingCycles = 0; }
-            } else if (st.animPhase === 'exit_laptop') {
-              const n = countOf('exit_laptop');
+              setChipLift(ap === 'enter_juggle' ? 14 * scale : (ap === 'enter_laptop' && activeIdx === 7) ? 5 * scale : ap === 'enter_headphones' ? 3 * scale : 0);
+              if (st.frameIdx >= n) { st.animPhase = propLoopPhase(st.activeProp); st.frameIdx = 0; st.typingCycles = 0; }
+            } else if (ap === 'exit_laptop' || ap === 'exit_juggle' || ap === 'exit_sweep' || ap === 'exit_headphones') {
+              const n = countOf(ap);
               activeIdx = Math.min(st.frameIdx, n - 1);
-              grid = frameOf('exit_laptop', activeIdx);
+              grid = frameOf(ap, activeIdx);
               st.frameIdx++;
-              if (st.frameIdx >= n) { st.animPhase = st.nextPhase; st.frameIdx = 0; }
-            } else if (st.animPhase === 'stretch' || st.animPhase === 'wave' || st.animPhase === 'jump') {
-              const n = countOf(st.animPhase);
-              activeIdx = Math.min(st.frameIdx, n - 1);
-              grid = frameOf(st.animPhase, activeIdx);
-              st.frameIdx++;
+              setChipLift(ap === 'exit_juggle' ? 8 * scale : 0);
               if (st.frameIdx >= n) {
-                st.animPhase = st.nextPhase;
-                if (st.animPhase === 'enter_laptop') st.hasLaptopOut = true;
-                st.frameIdx = 0;
+                st.activeProp = 'none'; st.animPhase = 'idle'; st.frameIdx = 0; setChipLift(0);
+                reconcile(st, false);
               }
-            } else if (st.animPhase === 'typing') {
+            } else if (ap === 'jump' && st.forcedJumpFrame >= 0) {
+              activeIdx = Math.min(st.forcedJumpFrame, countOf('jump') - 1);
+              grid = frameOf('jump', activeIdx);
+              setChipLift(0);
+            } else if (['stretch', 'wave', 'jump', 'cloud_hop', 'ta_da', 'jetpack_land', 'parachute_land', 'land_dust', 'rim_duck'].indexOf(ap) >= 0) {
+              const n = countOf(ap);
+              activeIdx = Math.min(st.frameIdx, n - 1);
+              grid = frameOf(ap, activeIdx);
+              st.frameIdx++;
+              setChipLift(ap === 'jump' ? (JUMP_LIFT[activeIdx] || 0) * scale : 0);
+              if (st.frameIdx >= n) {
+                st.animPhase = st.nextPhase; st.frameIdx = 0; setChipLift(0);
+                if (!st.suspendedWork) reconcile(st, false);
+              }
+            } else if (ap === 'weights') {
+              setChipLift(0);
+              const n = countOf('weights');
+              grid = frameOf('weights', st.frameIdx); st.frameIdx++;
+              if (st.frameIdx >= n * 2) { st.animPhase = 'idle'; st.frameIdx = 0; }
+            } else if (ap === 'typing') {
+              setChipLift(0);
               const n = countOf('typing');
               const idx = st.frameIdx % n;
               if (idx === 0 && st.frameIdx > 0) st.typingCycles++;
@@ -450,115 +1033,167 @@ window.__ModuleLoader__.load({
                 grid = frameOf('typing', idx);
               }
               st.frameIdx++;
-            } else if (st.animPhase === 'ready') {
+            } else if (ap === 'juggle') {
+              setChipLift(14 * scale);
+              grid = frameOf('juggle', st.frameIdx); st.frameIdx++;
+            } else if (ap === 'headphones') {
+              setChipLift(st.compacting ? 3 * scale : 0);
+              grid = frameOf('headphones', st.frameIdx); st.frameIdx++;
+            } else if (ap === 'sweep') {
+              setChipLift(0);
+              grid = frameOf('sweep', st.frameIdx); st.frameIdx++;
+            } else if (ap === 'ready') {
               const n = countOf('ready');
               activeIdx = st.frameIdx % n;
-              grid = frameOf('ready', activeIdx);
-              st.frameIdx++;
-              if (st.frameIdx >= n * 2 && !st.completed) { st.animPhase = 'idle'; st.frameIdx = 0; }
-            } else if (st.animPhase === 'idle') {
+              grid = frameOf('ready', activeIdx); st.frameIdx++;
+              setChipLift((READY_LIFT[activeIdx] || 0) * scale);
+              if (st.frameIdx >= n * 2 && !st.completed) { st.animPhase = 'idle'; st.frameIdx = 0; setChipLift(0); }
+            } else if (ap === 'idle') {
+              setChipLift(0);
               const li = getGazeIdx(ts);
               if (li >= 0) {
                 activeName = 'look16'; activeIdx = li;
                 grid = frameOf('look16', li);
               } else {
                 activeName = 'idle'; activeIdx = st.frameIdx;
-                grid = frameOf('idle', st.frameIdx);
-                st.frameIdx++;
+                grid = frameOf('idle', st.frameIdx); st.frameIdx++;
               }
             } else {
-              grid = frameOf(st.animPhase, st.frameIdx);
-              st.frameIdx++;
+              setChipLift(0);
+              grid = frameOf(ap, st.frameIdx); st.frameIdx++;
             }
 
-            drawSpriteFrame(ctx, grid, scale, flipX, activeName, activeIdx);
+            drawSpriteFrame(ctx, grid, scale, false, activeName, activeIdx);
           }
 
-          syncPosition();
+          applyActorPos();
           rafId = window.requestAnimationFrame(loop);
 
           return () => {
             window.cancelAnimationFrame(rafId);
             window.removeEventListener('mousemove', onWinMouseMove);
+            const st = stRef.current;
+            clearPropBeat(st);
+            if (st.resumeTimer) clearTimeout(st.resumeTimer);
+            if (pCvs && pCvs.parentNode) pCvs.parentNode.removeChild(pCvs);
           };
         }, []);
 
         function onHover() {
           const st = stRef.current;
-          if (st.dragging) return;
+          if (st.dragging || st.flight || st.activeProp !== 'none') return;
           st.idleTicks = 0;
           if (st.isSnoozing) {
             st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
-          } else if (!st.running && !st.pending && !st.failed
-            && (st.animPhase === 'idle' || st.animPhase === 'walk_left' || st.animPhase === 'walk_right')) {
-            st.patrolDir = 0; st.animPhase = 'wave'; st.nextPhase = 'idle'; st.frameIdx = 0;
+          } else if (st.runningCount === 0 && !st.pending && !st.failed && ['idle', 'walk_left', 'walk_right'].indexOf(st.animPhase) >= 0) {
+            st.animPhase = 'wave'; st.nextPhase = 'idle'; st.frameIdx = 0;
           }
         }
 
         function onClick() {
           const st = stRef.current;
-          if (st.dragging) return;
+          if (st.dragging || st.flight || st.activeProp !== 'none') return;
           st.idleTicks = 0;
           if (st.isSnoozing) {
             st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
             return;
           }
-          if (!st.running && !st.pending) {
-            st.dockEdge = null; st.patrolDir = 0;
+          if (st.runningCount === 0 && !st.pending) {
             st.animPhase = 'jump'; st.nextPhase = 'idle'; st.frameIdx = 0;
           }
         }
 
         function onDoubleClick() {
           const st = stRef.current;
-          st.idleTicks = 0;
-          if (!st.running) {
-            st.dockEdge = null; st.patrolDir = 0;
-            st.animPhase = 'ready'; st.nextPhase = 'idle'; st.frameIdx = 0;
-          }
+          if (st.dragging || st.flight || st.runningCount > 0 || st.compacting) return;
+          st.wantIdleHeadphones = false; st.activeProp = 'none';
+          st.animPhase = 'ready'; st.nextPhase = 'idle'; st.frameIdx = 0;
+        }
+
+        function onContextMenu(e) {
+          e.preventDefault();
+          const st = stRef.current;
+          if (st.dragging || st.flight || !hasSprite('rim_duck')) return;
+          st.animPhase = 'rim_duck';
+          st.nextPhase = st.activeProp === 'none' ? desiredBarePhase(st) : propLoopPhase(st.activeProp);
+          st.frameIdx = 0;
         }
 
         function onMouseDown(e) {
           if (e.button !== 0) return;
+          e.preventDefault();
           const st = stRef.current;
-          const startX = e.clientX;
-          const origPetX = st.petX;
+          const actor = actorRef.current;
+          if (!actor) return;
+          const ar = actor.getBoundingClientRect();
+          const sx = e.clientX;
+          const sy = e.clientY;
+          const ox = ar.left;
+          const oy = ar.top;
+          st.lastDragX = sx;
+          st.dragSamples = [{ x: ox, y: oy, t: performance.now() }];
           let moved = false;
 
           function onMove(ev) {
-            const dx = ev.clientX - startX;
-            if (!moved && Math.abs(dx) > 5) {
-              moved = true; st.dragging = true; st.dockEdge = null; st.patrolDir = 0;
+            const dx = ev.clientX - sx;
+            const dy = ev.clientY - sy;
+            if (!moved && Math.hypot(dx, dy) > 5) {
+              moved = true; st.dragging = true; st.flight = null; st.forcedJumpFrame = -1;
+              clearPropBeat(st);
+              if (st.resumeTimer) { clearTimeout(st.resumeTimer); st.resumeTimer = null; }
+              if (st.runningCount > 0 || st.compacting || st.pending || st.failed) {
+                st.suspendedWork = true;
+              }
+              st.activeProp = 'none'; st.animPhase = 'drag_dangle'; st.frameIdx = 0;
             }
             if (moved) {
-              st.petX = origPetX + dx;
+              const vx = ev.clientX - st.lastDragX; st.lastDragX = ev.clientX;
+              st.targetTilt = clamp(-vx * 1.15, -18, 18);
+              st.dragX = clamp(ox + dx, -10, window.innerWidth - spriteW + 10);
+              st.dragY = clamp(oy + dy, 4, window.innerHeight - spriteH - 6);
+              st.dragSamples.push({ x: st.dragX, y: st.dragY, t: performance.now() });
+              if (st.dragSamples.length > 8) st.dragSamples.shift();
             }
           }
+
           function onUp() {
             window.removeEventListener('mousemove', onMove);
             window.removeEventListener('mouseup', onUp);
-            if (st.dragging) {
-              setTimeout(() => { st.dragging = false; }, 40);
+            st.targetTilt = 0;
+            if (moved) {
               const tr = trackRef.current;
-              const maxX = tr ? Math.max(6, tr.clientWidth - spriteW - 6) : 300;
-              if (st.petX <= 10) { st.dockEdge = 'left'; st.animPhase = 'lurk'; st.frameIdx = 0; }
-              else if (st.petX >= maxX - 10) { st.dockEdge = 'right'; st.animPhase = 'lurk'; st.frameIdx = 0; }
+              const rect = tr ? tr.getBoundingClientRect() : { left: 0, right: window.innerWidth, bottom: window.innerHeight - 16, width: window.innerWidth };
+              const minLocalX = Math.round(14 - 11 * scale);
+              const maxLocalX = Math.max(minLocalX, Math.round(rect.width - 10 - 39 * scale));
+              const tm = { minX: rect.left + minLocalX, maxX: rect.left + maxLocalX, homeX: rect.left + maxLocalX, topY: Math.round(rect.bottom - FEET_Y * scale + 1) };
+              const vel = calcThrowVelocity(st.dragSamples, performance.now());
+              const distHome = Math.hypot(st.dragX - tm.homeX, st.dragY - tm.topY);
+              const overRim = (st.dragX >= tm.minX - 20 && st.dragX <= tm.maxX + 20);
+              const speed = Math.hypot(vel.vx, vel.vy);
+
+              setTimeout(() => { st.dragging = false; }, 24);
+              if (overRim && st.dragY <= tm.topY + 14 && st.dragY >= tm.topY - 125 && distHome <= 200 && speed < 320) {
+                st.flight = { kind: 'rim_drop', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, smokeAcc: 0, tilt: 0 };
+              } else if (distHome <= 165 && st.dragY >= tm.topY - 125 && st.dragY <= tm.topY + 95 && speed < 340) {
+                st.flight = { kind: 'short_fall', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, dur: 0.10, smokeAcc: 0, tilt: 0 };
+              } else {
+                st.flight = { kind: 'freefall', x: st.dragX, y: st.dragY, vx: vel.vx, vy: vel.vy, t: 0, smokeAcc: 0, tilt: 0 };
+              }
+              st.animPhase = 'freefall'; st.frameIdx = 0; st.forcedJumpFrame = -1;
             }
           }
+
           window.addEventListener('mousemove', onMove);
           window.addEventListener('mouseup', onUp);
         }
 
-        // Track style:
-        // - input-dock: sits directly on top edge of Composer card, zero vertical clipping, feet touch rim!
-        // - shell-overlay: anchored strictly by CSS `bottom: 8px` (NEVER off-screen!)
         const trackStyle = placement === 'shell-overlay'
           ? {
               position: 'fixed',
               left: 0,
               right: 0,
               bottom: '8px',
-              height: spriteH + 'px',
+              height: Math.round(16 * scale) + 'px',
               pointerEvents: 'none',
               overflow: 'visible',
               zIndex: 40,
@@ -566,8 +1201,8 @@ window.__ModuleLoader__.load({
           : {
               position: 'relative',
               width: '100%',
-              height: Math.round(spriteH - 4 * scale) + 'px', // feet rest cleanly on Composer top border!
-              marginBottom: '-2px',
+              height: Math.round(15 * scale) + 'px',
+              marginBottom: '-1px',
               pointerEvents: 'none',
               overflow: 'visible',
               userSelect: 'none',
@@ -575,32 +1210,53 @@ window.__ModuleLoader__.load({
 
         const actorStyle = {
           position: 'absolute',
-          bottom: '0px',
-          left: '48px',
+          bottom: (-Math.round((GRID_H - FEET_Y) * scale) + 1) + 'px',
+          left: '0px',
           width: spriteW + 'px',
           height: spriteH + 'px',
-          pointerEvents: 'auto',
-          cursor: 'grab',
+          pointerEvents: 'none',
           userSelect: 'none',
         };
 
-        // Detached absolute chip: NEVER pushes canvas horizontally or vertically!
+        const hitboxStyle = {
+          position: 'absolute',
+          left: Math.round(10 * scale) + 'px',
+          top: Math.round(18 * scale) + 'px',
+          width: Math.round(25 * scale) + 'px',
+          height: Math.round(20 * scale) + 'px',
+          pointerEvents: 'auto',
+          cursor: 'grab',
+        };
+
         const chipStyle = {
           position: 'absolute',
-          bottom: (spriteH + 3) + 'px',
-          left: '50%',
-          transform: 'translateX(-50%)',
-          padding: '2px 8px',
-          borderRadius: '999px',
-          background: 'rgba(24, 26, 32, 0.90)',
-          border: '1px solid rgba(216,118,86,0.40)',
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-          fontSize: '11px',
-          lineHeight: '16px',
+          left: Math.round(CENTER_X * scale) + 'px',
+          bottom: Math.round((GRID_H - HEAD_TOP_Y) * scale + 11) + 'px',
+          transform: 'translateX(-50%) translateY(0px)',
+          padding: '2px 7px',
+          borderRadius: '0px',
+          background: '#FEF3ED',
+          color: '#C56B4E',
+          fontFamily: 'ui-monospace, "Cascadia Mono", Consolas, monospace',
+          fontSize: '10.5px',
+          fontWeight: 600,
+          lineHeight: '15px',
+          letterSpacing: '0.02em',
           whiteSpace: 'nowrap',
           pointerEvents: 'none',
           opacity: 0,
-          transition: 'opacity 140ms ease',
+          transition: 'opacity 140ms ease, transform 95ms ease-out',
+        };
+
+        const chipTailStyle = {
+          position: 'absolute',
+          left: '50%',
+          bottom: '-4px',
+          transform: 'translateX(-50%)',
+          width: '4px',
+          height: '2px',
+          background: '#E8A68F',
+          boxShadow: '0 -2px 0 0 #FEF3ED',
         };
 
         return h(
@@ -608,20 +1264,21 @@ window.__ModuleLoader__.load({
           { ref: trackRef, style: trackStyle, 'aria-hidden': 'true' },
           h(
             'div',
-            {
-              ref: actorRef,
-              style: actorStyle,
-              onMouseEnter: onHover,
-              onClick: onClick,
-              onDoubleClick: onDoubleClick,
-              onMouseDown: onMouseDown,
-            },
-            h('div', { ref: chipRef, style: chipStyle }),
+            { ref: actorRef, style: actorStyle },
+            h('div', { ref: chipRef, style: chipStyle }, h('span', null, ''), h('span', { ref: chipTailRef, style: chipTailStyle })),
             h('canvas', {
               ref: canvasRef,
               width: spriteW,
               height: spriteH,
-              style: { display: 'block', imageRendering: 'pixelated', width: spriteW + 'px', height: spriteH + 'px' },
+              style: { display: 'block', imageRendering: 'pixelated', width: spriteW + 'px', height: spriteH + 'px', pointerEvents: 'none', transformOrigin: '46% 52%' },
+            }),
+            h('div', {
+              style: hitboxStyle,
+              onMouseEnter: onHover,
+              onClick: onClick,
+              onDoubleClick: onDoubleClick,
+              onContextMenu: onContextMenu,
+              onMouseDown: onMouseDown,
             })
           )
         );
@@ -634,7 +1291,7 @@ window.__ModuleLoader__.load({
         const slotKey = (config && config.placement === 'shell-overlay')
           ? 'shell.overlay'
           : 'conversation.input.dock';
-        const Component = createClawdComponent(config || {});
+        const Component = createClawdComponent(config || {}, ctx);
         ctx.slots.inject(slotKey, () => ctx.slots.register({
           name: slotKey,
           id: 'clawd-pet',

@@ -6,3 +6,4 @@
         roam: true
         scale: 2
         showStatusChip: true
+        compactStyle: broom

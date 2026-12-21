@@ -1,8 +1,8 @@
 {
   "name": "clawd-pet",
   "displayName": "Clawd Desktop Pet",
-  "version": "1.0.0",
-  "description": "Minimal native desktop pet for Google Antigravity featuring one-shot pull-out/stow laptop animations, steady typing loop, 16-direction gaze tracking, hover wave, click jump, edge lurk, and optional Claude Code spinner chip.",
+  "version": "2.0.0",
+  "description": "Minimal native desktop pet for Google Antigravity perched at the input-box top-right edge: startup cloud-riding entrance (original pixel tween), one-shot pull-out/stow laptop, multi-session 3-ball juggling, 0.3s context-cleanup broom/headphones, idle headphones chill, tightened Newtonian drag physics (short hops, parachute, twin jetpack, aviator-goggle wings), rim peek-a-boo, and aligned soft-pastel pixel status bar.",
   "author": {
     "name": "Clawd Pet Kit"
   },
