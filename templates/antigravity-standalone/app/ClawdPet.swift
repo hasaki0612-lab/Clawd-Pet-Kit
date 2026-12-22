@@ -10,6 +10,7 @@
 //   laptop coding, chill headphones, mini weights), and aligned soft-pastel pixel status chip.
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 
 final class ClawdInteractiveView: NSView {
@@ -100,10 +101,12 @@ final class ClawdPetController: NSObject {
     var animPhase = "cloud_ride"
     var nextPhase = "idle"
     var frameIdx = 0
+    var manualCelebrate = false
     var typingCycles = 0
     var codingLoops = 0
-    var idleCooldown = 160
+    var idleCooldown = 145
     var mouseStillTicks = 0
+    var idleShowsInWindow = 0
     var lastMouseLoc = NSPoint.zero
     var hasMouseLoc = false
     var lastIdleShow = ""
@@ -115,6 +118,8 @@ final class ClawdPetController: NSObject {
     var cloudActive = true
     var spinIdx = 0
     var serverSocket: Int32 = -1
+    var resumeWorkGen = 0
+    let httpSem = DispatchSemaphore(value: 8)
 
     let readyLift: [CGFloat] = [0, 8, 9, 8, 0, 0]
     let jumpLift: [CGFloat] = [0, 8, 9, 4, 0]
@@ -247,9 +252,12 @@ final class ClawdPetController: NSObject {
         window.setFrameOrigin(home)
         animPhase = landAnim; nextPhase = "idle"; frameIdx = 0
         if suspendedWork {
-            suspendedWork = false
+            resumeWorkGen += 1
+            let gen = resumeWorkGen
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
-                self?.reconcileProp(); self?.updateChip()
+                guard let self = self, self.resumeWorkGen == gen, !self.dragging, self.flightMode.isEmpty else { return }
+                self.suspendedWork = false
+                self.reconcileProp(); self.updateChip()
             }
         }
         updateChip()
@@ -349,6 +357,7 @@ final class ClawdPetController: NSObject {
     func cancelIdleShow() {
         pendingIdleShow = ""
         codingLoops = 0
+        manualCelebrate = false
         if scootMode == "scoot_left" { scootMode = relX < 0.985 ? "return_home" : "" }
     }
 
@@ -356,6 +365,7 @@ final class ClawdPetController: NSObject {
         activeSessions.removeAll(); compacting = false; wantIdleHeadphones = false
         activeProp = "none"; agentState = "idle"; cancelIdleShow()
         lastIdleShow = kind
+        idleShowsInWindow += 1
         if kind == "build_snowman" {
             animPhase = "build_snowman"; nextPhase = "idle"; frameIdx = 0
         } else if kind == "christmas_gift" || kind == "laptop_coding" {
@@ -376,18 +386,26 @@ final class ClawdPetController: NSObject {
     }
 
     func handleSingleClick() {
-        mouseStillTicks = 0
-        if agentState == "snooze" { agentState = "idle"; animPhase = "stretch"; nextPhase = "idle"; frameIdx = 0; idleCooldown = 160; return }
+        mouseStillTicks = 0; idleShowsInWindow = 0
+        if agentState == "snooze" { agentState = "idle"; animPhase = "stretch"; nextPhase = "idle"; frameIdx = 0; idleCooldown = 145; return }
         if activeProp == "none" && !cloudActive { animPhase = "jump"; nextPhase = "idle"; frameIdx = 0 }
     }
 
     func handleDoubleClick() {
-        mouseStillTicks = 0; if agentState == "snooze" { agentState = "idle" }
-        if activeProp == "none" && !cloudActive { animPhase = "ready"; nextPhase = "idle"; frameIdx = 0 }
+        mouseStillTicks = 0; idleShowsInWindow = 0
+        if agentState == "snooze" { agentState = "idle" }
+        let busy = compacting || !activeSessions.isEmpty || agentState == "needs_input" || agentState == "blocked"
+        if !busy && activeProp == "none" && !cloudActive && flightMode.isEmpty {
+            cancelIdleShow()
+            manualCelebrate = true
+            animPhase = "ready"; nextPhase = "idle"; frameIdx = 0
+        }
     }
 
     func beginDrag() {
-        mouseStillTicks = 0; if agentState == "snooze" { agentState = "idle" }
+        mouseStillTicks = 0; idleShowsInWindow = 0; if agentState == "snooze" { agentState = "idle" }
+        cancelIdleShow()
+        resumeWorkGen += 1
         cloudActive = false
         flightMode = ""
         dragging = true
@@ -410,9 +428,12 @@ final class ClawdPetController: NSObject {
             window.setFrameOrigin(computeHomeOrigin())
             animPhase = "idle"; frameIdx = 0
             if suspendedWork {
-                suspendedWork = false
+                resumeWorkGen += 1
+                let gen = resumeWorkGen
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.70) { [weak self] in
-                    self?.reconcileProp(); self?.updateChip()
+                    guard let self = self, self.resumeWorkGen == gen, !self.dragging, self.flightMode.isEmpty else { return }
+                    self.suspendedWork = false
+                    self.reconcileProp(); self.updateChip()
                 }
             }
             return
@@ -471,8 +492,18 @@ final class ClawdPetController: NSObject {
         Timer.scheduledTimer(withTimeInterval: 0.14, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             self.spinIdx += 1
-            let cutoff = Date().addingTimeInterval(-120)
-            self.activeSessions = self.activeSessions.filter { $0.value > cutoff }
+            let prevCount = self.activeSessions.count
+            if prevCount > 0 {
+                let cutoff = Date().addingTimeInterval(-120)
+                self.activeSessions = self.activeSessions.filter { $0.value > cutoff }
+                if self.activeSessions.count != prevCount {
+                    if self.activeSessions.isEmpty && self.agentState == "running" {
+                        self.agentState = "idle"
+                    }
+                    self.reconcileProp()
+                    self.updateChip()
+                }
+            }
             if self.compacting || !self.activeSessions.isEmpty { self.updateChip() }
         }
     }
@@ -523,11 +554,15 @@ final class ClawdPetController: NSObject {
     }
 
     func reconcileProp() {
-        if cloudActive || dragging { return }
+        if cloudActive || dragging || !flightMode.isEmpty || suspendedWork { return }
         let want = desiredProp()
         if activeProp == want {
-            let idleShows = ["build_snowman", "christmas_gift", "enter_laptop_coding", "laptop_coding", "exit_laptop_coding", "weights"]
-            if want == "none" && animPhase != bareAnim() && !(bareAnim() == "idle" && idleShows.contains(animPhase)) {
+            let preserveIdle = [
+                "build_snowman", "christmas_gift", "enter_laptop_coding", "laptop_coding", "exit_laptop_coding", "weights",
+                "cloud_hop", "jump", "land_dust", "rim_duck", "parachute_land", "jetpack_land", "ta_da", "stretch", "wave"
+            ]
+            let keepManualReady = (bareAnim() == "idle" && animPhase == "ready" && manualCelebrate)
+            if want == "none" && animPhase != bareAnim() && !keepManualReady && !(bareAnim() == "idle" && preserveIdle.contains(animPhase)) {
                 animPhase = bareAnim(); frameIdx = 0
             }
             return
@@ -649,12 +684,14 @@ final class ClawdPetController: NSObject {
             if frameIdx >= arr.count {
                 animPhase = propLoop(activeProp); frameIdx = 0; typingCycles = 0
             }
-        } else if animPhase == "cloud_hop" || animPhase == "jump" || animPhase == "land_dust" || animPhase == "rim_duck" {
+        } else if animPhase == "cloud_hop" || animPhase == "jump" || animPhase == "land_dust" || animPhase == "rim_duck"
+            || animPhase == "parachute_land" || animPhase == "jetpack_land" || animPhase == "ta_da" || animPhase == "stretch" {
             imageView.image = arr[shownIdx]
             frameIdx += 1
             if frameIdx >= arr.count {
-                animPhase = bareAnim(); frameIdx = 0
-                reconcileProp(); updateChip()
+                animPhase = suspendedWork ? "idle" : bareAnim(); frameIdx = 0
+                if !suspendedWork { reconcileProp() }
+                updateChip()
             }
         } else if animPhase == "typing" {
             let idx = frameIdx % arr.count
@@ -668,8 +705,11 @@ final class ClawdPetController: NSObject {
         } else if animPhase == "ready" {
             imageView.image = arr[frameIdx % arr.count]
             frameIdx += 1
-            if frameIdx >= arr.count * 2 && agentState == "ready" {
-                agentState = "idle"; animPhase = "idle"; frameIdx = 0; updateChip()
+            if frameIdx >= arr.count * 2 && (agentState == "ready" || manualCelebrate) {
+                if agentState == "ready" { agentState = "idle" }
+                manualCelebrate = false
+                animPhase = bareAnim(); frameIdx = 0
+                reconcileProp(); updateChip()
             }
         } else {
             imageView.image = arr[frameIdx % arr.count]
@@ -679,25 +719,27 @@ final class ClawdPetController: NSObject {
             else {
                 let moved = hypot(curM.x - lastMouseLoc.x, curM.y - lastMouseLoc.y)
                 if moved >= 10 {
-                    lastMouseLoc = curM; mouseStillTicks = 0
+                    lastMouseLoc = curM; mouseStillTicks = 0; idleShowsInWindow = 0
                     if moved >= 42 && agentState == "snooze" && activeProp == "none" && activeSessions.isEmpty && !compacting {
-                        agentState = "idle"; animPhase = "stretch"; nextPhase = "idle"; frameIdx = 0; idleCooldown = 160
+                        agentState = "idle"; animPhase = "stretch"; nextPhase = "idle"; frameIdx = 0; idleCooldown = 145
                     }
                 }
             }
             if animPhase == "headphones" && wantIdleHeadphones && !compacting && activeSessions.isEmpty {
                 chillTicks += 1
-                if chillTicks >= 44 { wantIdleHeadphones = false; chillTicks = 0; idleCooldown = 310; reconcileProp() }
+                if chillTicks >= 44 { wantIdleHeadphones = false; chillTicks = 0; idleCooldown = Int.random(in: 190...310); reconcileProp() }
             } else if animPhase == "idle" && !cloudActive && !dragging && flightMode.isEmpty && scootMode.isEmpty && activeProp == "none" && agentState == "idle" && activeSessions.isEmpty && !compacting {
                 mouseStillTicks += 1
-                if mouseStillTicks >= 1260 {
+                let needCatchup = (mouseStillTicks >= 680 && idleShowsInWindow < 2) || (mouseStillTicks >= 960 && idleShowsInWindow < 3)
+                if needCatchup && idleCooldown > 70 { idleCooldown = 70 }
+                if mouseStillTicks >= 1260 && idleShowsInWindow >= 3 {
                     agentState = "snooze"; animPhase = "snooze"; frameIdx = 0
                 } else {
                     idleCooldown -= 1
                     if idleCooldown <= 0 {
                         let all = ["build_snowman", "laptop_coding", "christmas_gift", "headphones", "weights"].filter { $0 != lastIdleShow }
                         if let pick = all.randomElement() { triggerIdleShow(pick) }
-                        idleCooldown = Int.random(in: 250...440)
+                        idleCooldown = Int.random(in: 190...310)
                     }
                 }
             } else if !cloudActive && !dragging && flightMode.isEmpty && activeSessions.isEmpty && !compacting && agentState == "idle" {
@@ -707,7 +749,7 @@ final class ClawdPetController: NSObject {
     }
 
     func applyState(_ st: String, label: String, sessionId: String) {
-        mouseStillTicks = 0
+        mouseStillTicks = 0; idleShowsInWindow = 0; manualCelebrate = false
         let sid = sessionId.isEmpty ? "default" : sessionId
         if !label.isEmpty { statusLabel = label }
         if st != "idle" { cancelIdleShow(); wantIdleHeadphones = false }
@@ -719,8 +761,152 @@ final class ClawdPetController: NSObject {
             compacting = false; activeSessions.removeValue(forKey: sid)
             agentState = activeSessions.isEmpty ? st : "running"
         }
+        if dragging || !flightMode.isEmpty {
+            if compacting || !activeSessions.isEmpty || agentState == "needs_input" || agentState == "blocked" {
+                suspendedWork = true
+            }
+            updateChip()
+            return
+        }
         reconcileProp()
         updateChip()
+    }
+
+    private func writeAll(_ fd: Int32, _ data: Data) {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var sent = 0
+            while sent < data.count {
+                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
+                if n > 0 {
+                    sent += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+        }
+    }
+
+    private func sendHttpResponse(_ fd: Int32, status: String, body: String) {
+        let resp = "HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+        writeAll(fd, Data(resp.utf8))
+    }
+
+    private func handleHttpClient(_ cfd: Int32) {
+        defer { Darwin.close(cfd) }
+
+        var noSigPipe: Int32 = 1
+        setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 1, tv_usec: 500_000)
+        setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        let maxHeaderBytes = 16 * 1024
+        let maxBodyBytes = 64 * 1024
+        let headerSep = Data([13, 10, 13, 10])
+
+        var raw = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        var headerRange: Range<Data.Index>? = nil
+
+        while headerRange == nil {
+            let n = Darwin.read(cfd, &chunk, chunk.count)
+            if n > 0 {
+                raw.append(chunk, count: n)
+                headerRange = raw.range(of: headerSep)
+                if headerRange == nil && raw.count > maxHeaderBytes {
+                    sendHttpResponse(cfd, status: "431 Request Header Fields Too Large", body: "{\"ok\":false}")
+                    return
+                }
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                return
+            }
+        }
+
+        guard let sep = headerRange,
+              let headerStr = String(data: raw.subdata(in: 0..<sep.lowerBound), encoding: .utf8) else {
+            sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false}")
+            return
+        }
+
+        let lines = headerStr.components(separatedBy: "\r\n")
+        guard let reqLine = lines.first else {
+            sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false}")
+            return
+        }
+        let parts = reqLine.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+        guard parts.count >= 2 else {
+            sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false}")
+            return
+        }
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        let path = rawTarget.split(separator: "?", maxSplits: 1).first.map(String.init) ?? rawTarget
+
+        var contentLength = 0
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                if key == "content-length" {
+                    let valStr = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    guard let parsed = Int(valStr), parsed >= 0 else {
+                        sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false}")
+                        return
+                    }
+                    if parsed > maxBodyBytes {
+                        sendHttpResponse(cfd, status: "413 Payload Too Large", body: "{\"ok\":false}")
+                        return
+                    }
+                    contentLength = parsed
+                }
+            }
+        }
+
+        let bodyStart = sep.upperBound
+        let neededTotal = bodyStart + contentLength
+        while raw.count < neededTotal {
+            let want = min(chunk.count, neededTotal - raw.count)
+            let n = Darwin.read(cfd, &chunk, want)
+            if n > 0 {
+                raw.append(chunk, count: n)
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false}")
+                return
+            }
+        }
+
+        let bodyData = contentLength > 0 ? raw.subdata(in: bodyStart..<neededTotal) : Data()
+
+        if method == "GET" && path == "/health" {
+            let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.2.0\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
+            sendHttpResponse(cfd, status: "200 OK", body: body)
+        } else if method == "POST" && path == "/state" {
+            guard !bodyData.isEmpty,
+                  let obj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] else {
+                sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false,\"error\":\"invalid_json\"}")
+                return
+            }
+            if let rawState = obj["state"], !(rawState is String) {
+                sendHttpResponse(cfd, status: "400 Bad Request", body: "{\"ok\":false,\"error\":\"invalid_state\"}")
+                return
+            }
+            let st = (obj["state"] as? String) ?? "idle"
+            let lbl = (obj["label"] as? String) ?? ""
+            let sid = (obj["session_id"] as? String) ?? "default"
+            DispatchQueue.main.async { self.applyState(st, label: lbl, sessionId: sid) }
+            sendHttpResponse(cfd, status: "200 OK", body: "{\"ok\":true}")
+        } else if (method == "GET" || method == "POST") && path == "/quit" {
+            sendHttpResponse(cfd, status: "200 OK", body: "{\"ok\":true}")
+            DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
+        } else {
+            sendHttpResponse(cfd, status: "404 Not Found", body: "{\"ok\":false}")
+        }
     }
 
     func startHttpLoop() {
@@ -736,40 +922,43 @@ final class ClawdPetController: NSObject {
             let bound = withUnsafePointer(to: &addr) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
             }
-            guard bound == 0, listen(fd, 8) == 0 else { close(fd); return }
+            guard bound == 0, listen(fd, 8) == 0 else { Darwin.close(fd); return }
             self?.serverSocket = fd
             while true {
                 let cfd = accept(fd, nil, nil)
-                if cfd < 0 { break }
-                var buf = [UInt8](repeating: 0, count: 4096)
-                let n = read(cfd, &buf, buf.count)
-                let req = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
-                if req.contains("GET /health") {
-                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.2.0\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
-                    _ = resp.withCString { write(cfd, $0, strlen($0)) }
-                } else if req.contains("POST /state") {
-                    if let range = req.range(of: "\r\n\r\n") {
-                        let jsonStr = String(req[range.upperBound...])
-                        if let data = jsonStr.data(using: .utf8),
-                           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                            let st = (obj["state"] as? String) ?? "idle"
-                            let lbl = (obj["label"] as? String) ?? ""
-                            let sid = (obj["session_id"] as? String) ?? "default"
-                            DispatchQueue.main.async { self?.applyState(st, label: lbl, sessionId: sid) }
-                        }
-                    }
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
-                    _ = resp.withCString { write(cfd, $0, strlen($0)) }
-                } else if req.contains("/quit") {
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}"
-                    _ = resp.withCString { write(cfd, $0, strlen($0)) }
-                    DispatchQueue.main.async { NSApplication.shared.terminate(nil) }
+                if cfd < 0 {
+                    if errno == EINTR { continue }
+                    break
                 }
-                close(cfd)
+                guard let strongSelf = self else { Darwin.close(cfd); break }
+                if strongSelf.httpSem.wait(timeout: .now()) == .success {
+                    DispatchQueue.global(qos: .utility).async {
+                        defer { strongSelf.httpSem.signal() }
+                        strongSelf.handleHttpClient(cfd)
+                    }
+                } else {
+                    Darwin.close(cfd)
+                }
             }
         }
     }
+}
+
+func acquireSingleInstanceLock() -> Int32 {
+    let lockUrl = FileManager.default.temporaryDirectory
+        .appendingPathComponent("clawd-antigravity-standalone-\(getuid()).lock")
+    let fd = Darwin.open(lockUrl.path, O_CREAT | O_RDWR, mode_t(0o600))
+    guard fd >= 0 else { return -1 }
+    if Darwin.flock(fd, LOCK_EX | LOCK_NB) != 0 {
+        Darwin.close(fd)
+        return -1
+    }
+    return fd
+}
+
+let singleInstanceLockFd = acquireSingleInstanceLock()
+if singleInstanceLockFd < 0 {
+    Darwin.exit(0)
 }
 
 let app = NSApplication.shared

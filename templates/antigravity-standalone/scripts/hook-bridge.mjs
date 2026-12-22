@@ -10,11 +10,29 @@ const PORT = Number(process.env.CLAWD_PET_PORT || 47831);
 
 function readStdin() {
   return new Promise((resolve) => {
+    if (process.stdin.readableEnded) {
+      resolve('');
+      return;
+    }
     let data = '';
+    let settled = false;
+    const onData = (chunk) => { data += chunk; };
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      process.stdin.off('data', onData);
+      process.stdin.off('end', finish);
+      process.stdin.off('error', finish);
+      try { process.stdin.pause(); } catch {}
+      try { if (typeof process.stdin.unref === 'function') process.stdin.unref(); } catch {}
+      resolve(data);
+    };
+    const timer = setTimeout(finish, 1000);
     process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => { data += chunk; });
-    process.stdin.on('end', () => resolve(data));
-    setTimeout(() => resolve(data), 1000);
+    process.stdin.on('data', onData);
+    process.stdin.once('end', finish);
+    process.stdin.once('error', finish);
   });
 }
 

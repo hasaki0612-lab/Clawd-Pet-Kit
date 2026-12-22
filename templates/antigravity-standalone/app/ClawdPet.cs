@@ -336,9 +336,11 @@ namespace ClawdStandalonePet
         private string _nextPhase = "idle";
         private int _frameIdx = 0;
         private int _forcedJumpFrame = -1;
+        private bool _manualCelebrate = false;
         private int _typingCycles = 0;
         private int _chillTicks = 0;
         private double _mouseStillSec = 0.0;
+        private int _idleShowsInWindow = 0;
         private int _lastCursorX = int.MinValue;
         private int _lastCursorY = int.MinValue;
         private double _lastCursorPollSec = 0.0;
@@ -1391,6 +1393,7 @@ namespace ClawdStandalonePet
             _activeProp = "none";
             _agentState = "idle";
             _mouseStillSec = 0.0;
+            _idleShowsInWindow = 0;
             _dockEdge = null;
             CancelPropBeat();
             CancelIdleShow();
@@ -1504,14 +1507,14 @@ namespace ClawdStandalonePet
 
         private void ScheduleNextBeat(string kind)
         {
-            // Inspired by clawd-on-desk (src/idle-activity.js): shorter first beat after idle entry,
-            // then calm steady spacing so she feels alive without ever feeling hyperactive!
+            // Balanced rhythm tuned so >= 3 idle shows naturally fit inside the 120s mouse-stillness window
+            // while still preserving calm perched rest time between beats!
             if (kind == "pause")
-                _nextBeatSec = 10.0 + _rng.NextDouble() * 8.0; // 10-18s peaceful stop away from home
+                _nextBeatSec = 8.0 + _rng.NextDouble() * 6.0; // 8-14s peaceful stop away from home
             else if (kind == "first" || !_didFirstBeat)
-                _nextBeatSec = 12.0 + _rng.NextDouble() * 8.0; // 12-20s first lively beat
+                _nextBeatSec = 12.0 + _rng.NextDouble() * 6.0; // 12-18s first lively beat
             else
-                _nextBeatSec = 24.0 + _rng.NextDouble() * 18.0; // 24-42s calm companion cadence
+                _nextBeatSec = 18.0 + _rng.NextDouble() * 12.0; // 18-30s calm companion cadence
         }
 
         private void CancelIdleShow()
@@ -1520,9 +1523,12 @@ namespace ClawdStandalonePet
             _midStopRel = -1.0;
             _midStopMode = "";
             _codingLoops = 0;
-            if (_roamState == "scoot_left")
+            _manualCelebrate = false;
+            if (_roamState == "scoot_left" || _roamState == "stroll_out" || _roamState == "return_home")
             {
                 _roamState = _inputRimRelX >= 0.985 ? "home" : "stroll_pause";
+                if (_nextBeatSec <= 0.0)
+                    ScheduleNextBeat(_roamState == "home" ? "steady" : "pause");
             }
         }
 
@@ -1596,6 +1602,7 @@ namespace ClawdStandalonePet
             if (string.IsNullOrEmpty(kind)) return false;
             _lastIdleShow = kind;
             _didFirstBeat = true;
+            _idleShowsInWindow++;
             _midStopRel = -1.0;
             _midStopMode = "";
 
@@ -1690,6 +1697,8 @@ namespace ClawdStandalonePet
         private void ApplyExternalState(string st, string label, string sessionId)
         {
             _mouseStillSec = 0.0;
+            _idleShowsInWindow = 0;
+            _manualCelebrate = false;
             if (st != "idle") { _didFirstBeat = false; ScheduleNextBeat("first"); }
             _statusLabel = label ?? "";
             if (st != "lurk") _dockEdge = null;
@@ -1750,7 +1759,8 @@ namespace ClawdStandalonePet
                 {
                     string target = TargetBareAnim();
                     if (target != "idle") CancelIdleShow();
-                    if (_animPhase != target && !(target == "idle" && IsOneShot(_animPhase)))
+                    bool keepManualReady = (target == "idle" && _animPhase == "ready" && _manualCelebrate);
+                    if (_animPhase != target && !keepManualReady && !(target == "idle" && IsOneShot(_animPhase)))
                     {
                         _animPhase = target;
                         _frameIdx = 0;
@@ -1837,6 +1847,12 @@ namespace ClawdStandalonePet
             _resumeTimer.Stop();
             if (_dragging || _flight != null) return;
             _suspendedWork = false;
+            // Let cloud_hop finish naturally before pulling out work props; StepAnimationFrame reconciles at its end.
+            if (_animPhase == "cloud_hop")
+            {
+                _nextPhase = "idle";
+                return;
+            }
             ReconcileProp();
             UpdateChip();
         }
@@ -2014,6 +2030,7 @@ namespace ClawdStandalonePet
         {
             if (_dragging || _flight != null) return;
             _mouseStillSec = 0.0;
+            _idleShowsInWindow = 0;
             if (_agentState == "snooze")
             {
                 _agentState = "idle"; _animPhase = "stretch"; _nextPhase = "idle"; _frameIdx = 0;
@@ -2022,6 +2039,7 @@ namespace ClawdStandalonePet
             }
             else if (_agentState == "idle" && _activeProp == "none" && (_animPhase == "idle" || _animPhase == "walk_left" || _animPhase == "walk_right"))
             {
+                if (_animPhase == "walk_left" || _animPhase == "walk_right") CancelIdleShow();
                 _animPhase = "wave"; _nextPhase = "idle"; _frameIdx = 0;
             }
         }
@@ -2051,11 +2069,14 @@ namespace ClawdStandalonePet
         private void OnSpriteMouseDown(object sender, MouseButtonEventArgs e)
         {
             _mouseStillSec = 0.0;
+            _idleShowsInWindow = 0;
 
             if (e.ClickCount >= 2 && _flight == null && !HasWorkActive() && _activeProp == "none")
             {
                 CancelIdleShow();
-                _dockEdge = null; _agentState = "idle";
+                _dockEdge = null;
+                if (_agentState == "snooze") _agentState = "idle";
+                _manualCelebrate = true;
                 _animPhase = "ready"; _nextPhase = "idle"; _frameIdx = 0;
                 return;
             }
@@ -2354,6 +2375,7 @@ namespace ClawdStandalonePet
             }
             CancelIdleShow();
             _mouseStillSec = 0.0;
+            _idleShowsInWindow = 0;
             Left = Math.Round(fx);
             Top = targetTop;
 
@@ -2362,6 +2384,7 @@ namespace ClawdStandalonePet
                 _animPhase = "cloud_hop";
                 _nextPhase = "idle";
                 _frameIdx = 0;
+                if (_suspendedWork) ScheduleWorkResume();
             }
             else if (kind == "short_hop")
             {
@@ -2802,6 +2825,7 @@ namespace ClawdStandalonePet
                                 {
                                     _lastCursorX = cpt.X; _lastCursorY = cpt.Y;
                                     _mouseStillSec = 0.0;
+                                    _idleShowsInWindow = 0;
                                     if (moved >= 42.0 && _agentState == "snooze" && _activeProp == "none" && !_suspendedWork && _activeSessions.Count == 0)
                                     {
                                         _agentState = "idle";
@@ -3016,15 +3040,21 @@ namespace ClawdStandalonePet
                 }
                 else if (_activeProp == "none" && _animPhase == "idle")
                 {
-                    // Sleep ONLY after 120s (2 full minutes) of real OS mouse stillness (never while user is active!)
-                    if (_mouseStillSec >= 120.0 && _roamState == "home")
+                    if (_roamState == "stroll_out" || _roamState == "return_home" || _roamState == "scoot_left")
+                        CancelIdleShow();
+                    // Sleep threshold stays 120s of mouse stillness, AND guaranteed >= 3 idle animations played in that window!
+                    bool needCatchup = (_mouseStillSec >= 65.0 && _idleShowsInWindow < 2)
+                        || (_mouseStillSec >= 92.0 && _idleShowsInWindow < 3);
+                    if (needCatchup && _nextBeatSec > 7.0) _nextBeatSec = 7.0;
+
+                    if (_mouseStillSec >= 120.0 && _idleShowsInWindow >= 3 && _roamState == "home")
                     {
                         _agentState = "snooze";
                         _animPhase = "snooze";
                         _frameIdx = 0;
                         UpdateChip();
                     }
-                    else if (_mouseStillSec >= 120.0 && _roamState == "stroll_pause")
+                    else if (_mouseStillSec >= 120.0 && _idleShowsInWindow >= 3 && _roamState == "stroll_pause")
                     {
                         StartShortWalk(1.0, "return_home", false);
                     }
@@ -3032,9 +3062,9 @@ namespace ClawdStandalonePet
                     {
                         if (_roamState == "home")
                         {
-                            // Calm companion beat (every 24-42s): ~65% idle animation, ~35% leisurely 13-40% stroll!
+                            // Balanced beat (18-30s): ~72% idle animation (100% if catching up to >=3 before 120s), ~28% 13-40% stroll!
                             _didFirstBeat = true;
-                            if (!_patrolEnabled || _rng.NextDouble() < 0.65)
+                            if (needCatchup || !_patrolEnabled || _rng.NextDouble() < 0.72)
                             {
                                 if (!StartIdleShow(PickIdleShow(false)))
                                     ScheduleNextBeat("steady");
@@ -3047,7 +3077,7 @@ namespace ClawdStandalonePet
                         }
                         else if (_roamState == "stroll_pause")
                         {
-                            if (!_didStrollShow && _rng.NextDouble() < 0.42)
+                            if (needCatchup || (!_didStrollShow && _rng.NextDouble() < 0.45))
                             {
                                 _didStrollShow = true;
                                 if (!StartIdleShow(PickIdleShow(false)))
@@ -3226,9 +3256,14 @@ namespace ClawdStandalonePet
                 int n = CountOf("ready");
                 SetFrame("ready", _frameIdx % n, false);
                 _frameIdx++;
-                if (_frameIdx >= n * 2 && _agentState == "ready")
+                if (_frameIdx >= n * 2 && (_agentState == "ready" || _manualCelebrate))
                 {
-                    _agentState = "idle"; _animPhase = "idle"; _frameIdx = 0; UpdateChip();
+                    if (_agentState == "ready") _agentState = "idle";
+                    _manualCelebrate = false;
+                    _animPhase = TargetBareAnim();
+                    _frameIdx = 0;
+                    if (!_suspendedWork) ReconcileProp();
+                    UpdateChip();
                 }
                 return;
             }
