@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT-0
-// Clawd Standalone Desktop Pet v2.1.0 for Google Antigravity (macOS 12+, AppKit, swiftc).
+// Clawd Standalone Desktop Pet v2.2.0 for Google Antigravity (macOS 12+, AppKit, swiftc).
 // - Default home: top-right corner of Antigravity's centered input-box rim (read-only CGWindowListCopyWindowInfo;
 //   zero injection), strolling strictly inside input-box left/right bounds and auto-returning home.
 // - Interactive view: left-click jump, double-click ^ ^ cheer, drag & release return (hold Shift+Drag to
-//   calibrate rim height), and right-click menu (Peek-a-Boo, Previews, Anchor toggle, Quit).
-// - Supports all 39 48x44 v3 animations: startup cloud-riding entrance (original pixel tween), one-shot
+//   calibrate rim height), and right-click menu (Peek-a-Boo, Idle Previews, Work Previews, Anchor toggle, Quit).
+// - Supports all 44 48x44 v4 animations: startup cloud-riding entrance (original pixel tween), one-shot
 //   pull-out/stow laptop, multi-session 3-ball juggling (2+ active sessions), 0.3s context-cleanup broom
-//   or headphones transitions, idle headphones chill, and aligned soft-pastel pixel status chip.
+//   or headphones transitions, lively idle animations (build snowman in-place, Christmas gift mini-Clawd,
+//   laptop coding, chill headphones, mini weights), and aligned soft-pastel pixel status chip.
 import AppKit
 import CoreGraphics
 import Foundation
@@ -100,6 +101,16 @@ final class ClawdPetController: NSObject {
     var nextPhase = "idle"
     var frameIdx = 0
     var typingCycles = 0
+    var codingLoops = 0
+    var idleCooldown = 160
+    var mouseStillTicks = 0
+    var lastMouseLoc = NSPoint.zero
+    var hasMouseLoc = false
+    var lastIdleShow = ""
+    var pendingIdleShow = ""
+    var scootTargetRel: CGFloat = 1.0
+    var scootMode = "" // "" | "scoot_left" | "return_home"
+    var chillTicks = 0
     var cloudProgress: CGFloat = 0.0
     var cloudActive = true
     var spinIdx = 0
@@ -256,7 +267,9 @@ final class ClawdPetController: NSObject {
             "drag_dangle", "freefall", "land_dust", "ta_da", "rim_duck",
             "enter_headphones", "headphones", "exit_headphones",
             "enter_sweep", "sweep", "exit_sweep",
-            "enter_juggle", "juggle", "exit_juggle"
+            "enter_juggle", "juggle", "exit_juggle",
+            "build_snowman", "christmas_gift",
+            "enter_laptop_coding", "laptop_coding", "exit_laptop_coding"
         ]
         for name in names {
             let url = assets.appendingPathComponent("\(name).png")
@@ -305,6 +318,10 @@ final class ClawdPetController: NSObject {
         menu.addItem(withTitle: "Peek-a-Boo (Rim Duck)", action: #selector(menuDuck), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Replay Cloud Entrance", action: #selector(menuCloud), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        menu.addItem(withTitle: "Preview: Build Snowman", action: #selector(menuSnowman), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Preview: Christmas Gift", action: #selector(menuChristmas), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Preview: Laptop Coding", action: #selector(menuLaptopCoding), keyEquivalent: "").target = self
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Preview: Laptop Typing", action: #selector(menuWork), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Preview: Multi-Project Juggle", action: #selector(menuJuggle), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Preview: Context Cleanup", action: #selector(menuCompact), keyEquivalent: "").target = self
@@ -317,24 +334,60 @@ final class ClawdPetController: NSObject {
         return menu
     }
 
-    @objc func menuDuck() { if activeProp == "none" { animPhase = "rim_duck"; nextPhase = "idle"; frameIdx = 0 } }
-    @objc func menuCloud() { cloudActive = true; cloudProgress = 0; animPhase = "cloud_ride"; frameIdx = 0 }
-    @objc func menuWork() { activeSessions.removeAll(); applyState("running", label: "Clauding…", sessionId: "demo-1") }
-    @objc func menuJuggle() { activeSessions["demo-1"] = Date(); applyState("running", label: "Juggling…", sessionId: "demo-2") }
-    @objc func menuCompact() { applyState("compacting", label: "Compacting…", sessionId: "demo-1") }
-    @objc func menuIdle() { activeSessions.removeAll(); compacting = false; applyState("idle", label: "", sessionId: "demo-1") }
+    @objc func menuDuck() { if activeProp == "none" { cancelIdleShow(); animPhase = "rim_duck"; nextPhase = "idle"; frameIdx = 0 } }
+    @objc func menuCloud() { cancelIdleShow(); cloudActive = true; cloudProgress = 0; relX = 1.0; animPhase = "cloud_ride"; frameIdx = 0 }
+    @objc func menuSnowman() { triggerIdleShow("build_snowman") }
+    @objc func menuChristmas() { triggerIdleShow("christmas_gift") }
+    @objc func menuLaptopCoding() { triggerIdleShow("laptop_coding") }
+    @objc func menuWork() { cancelIdleShow(); activeSessions.removeAll(); applyState("running", label: "Clauding…", sessionId: "demo-1") }
+    @objc func menuJuggle() { cancelIdleShow(); activeSessions["demo-1"] = Date(); applyState("running", label: "Juggling…", sessionId: "demo-2") }
+    @objc func menuCompact() { cancelIdleShow(); applyState("compacting", label: "Compacting…", sessionId: "demo-1") }
+    @objc func menuIdle() { cancelIdleShow(); activeSessions.removeAll(); compacting = false; wantIdleHeadphones = false; applyState("idle", label: "", sessionId: "demo-1") }
     @objc func menuToggleAnchor() { anchorMode = (anchorMode == "input-rim") ? "dock" : "input-rim"; syncAnchorToAntigravity() }
     @objc func menuQuit() { NSApplication.shared.terminate(nil) }
 
+    func cancelIdleShow() {
+        pendingIdleShow = ""
+        codingLoops = 0
+        if scootMode == "scoot_left" { scootMode = relX < 0.985 ? "return_home" : "" }
+    }
+
+    func triggerIdleShow(_ kind: String) {
+        activeSessions.removeAll(); compacting = false; wantIdleHeadphones = false
+        activeProp = "none"; agentState = "idle"; cancelIdleShow()
+        lastIdleShow = kind
+        if kind == "build_snowman" {
+            animPhase = "build_snowman"; nextPhase = "idle"; frameIdx = 0
+        } else if kind == "christmas_gift" || kind == "laptop_coding" {
+            let safeRel: CGFloat = kind == "christmas_gift" ? 0.72 : 0.75
+            if anchorMode == "input-rim" && relX > safeRel + 0.015 {
+                pendingIdleShow = kind; scootTargetRel = safeRel; scootMode = "scoot_left"
+                animPhase = "walk_left"; frameIdx = 0
+            } else {
+                animPhase = (kind == "christmas_gift") ? "christmas_gift" : "enter_laptop_coding"
+                nextPhase = "idle"; frameIdx = 0; codingLoops = 0
+            }
+        } else if kind == "headphones" {
+            wantIdleHeadphones = true; chillTicks = 0; reconcileProp()
+        } else if kind == "weights" {
+            animPhase = "weights"; nextPhase = "idle"; frameIdx = 0
+        }
+        updateChip()
+    }
+
     func handleSingleClick() {
+        mouseStillTicks = 0
+        if agentState == "snooze" { agentState = "idle"; animPhase = "stretch"; nextPhase = "idle"; frameIdx = 0; idleCooldown = 160; return }
         if activeProp == "none" && !cloudActive { animPhase = "jump"; nextPhase = "idle"; frameIdx = 0 }
     }
 
     func handleDoubleClick() {
+        mouseStillTicks = 0; if agentState == "snooze" { agentState = "idle" }
         if activeProp == "none" && !cloudActive { animPhase = "ready"; nextPhase = "idle"; frameIdx = 0 }
     }
 
     func beginDrag() {
+        mouseStillTicks = 0; if agentState == "snooze" { agentState = "idle" }
         cloudActive = false
         flightMode = ""
         dragging = true
@@ -393,6 +446,24 @@ final class ClawdPetController: NSObject {
                     self.animPhase = "cloud_hop"
                     self.nextPhase = "idle"
                     self.frameIdx = 0
+                }
+            } else if !self.dragging && self.flightMode.isEmpty && self.activeProp == "none" && self.agentState == "idle" {
+                if self.scootMode == "scoot_left" {
+                    self.relX = max(self.scootTargetRel, self.relX - 0.005)
+                    if self.relX <= self.scootTargetRel + 0.01 {
+                        self.relX = self.scootTargetRel
+                        self.scootMode = ""
+                        let pend = self.pendingIdleShow
+                        self.pendingIdleShow = ""
+                        self.codingLoops = 0; self.frameIdx = 0
+                        self.animPhase = (pend == "christmas_gift") ? "christmas_gift" : "enter_laptop_coding"
+                    }
+                } else if self.scootMode == "return_home" {
+                    self.relX = min(1.0, self.relX + 0.0035)
+                    if self.relX >= 0.992 {
+                        self.relX = 1.0; self.scootMode = ""
+                        self.animPhase = "idle"; self.frameIdx = 0; self.idleCooldown = 55
+                    }
                 }
             }
             self.syncAnchorToAntigravity()
@@ -455,9 +526,13 @@ final class ClawdPetController: NSObject {
         if cloudActive || dragging { return }
         let want = desiredProp()
         if activeProp == want {
-            if want == "none" && animPhase != bareAnim() { animPhase = bareAnim(); frameIdx = 0 }
+            let idleShows = ["build_snowman", "christmas_gift", "enter_laptop_coding", "laptop_coding", "exit_laptop_coding", "weights"]
+            if want == "none" && animPhase != bareAnim() && !(bareAnim() == "idle" && idleShows.contains(animPhase)) {
+                animPhase = bareAnim(); frameIdx = 0
+            }
             return
         }
+        cancelIdleShow()
         if activeProp != "none" {
             let ex = propExit(activeProp)
             if animPhase != ex {
@@ -514,7 +589,38 @@ final class ClawdPetController: NSObject {
         else if animPhase == "enter_laptop" && shownIdx == 7 { lift = 5 * scale }
         positionChip(lift: lift)
 
-        if animPhase.hasPrefix("exit_") {
+        if animPhase == "exit_laptop_coding" {
+            imageView.image = arr[shownIdx]
+            frameIdx += 1
+            if frameIdx >= arr.count {
+                animPhase = "idle"; frameIdx = 0; idleCooldown = 52
+                if relX < 0.985 { scootMode = "return_home"; animPhase = "walk_right" }
+            }
+        } else if animPhase == "enter_laptop_coding" {
+            imageView.image = arr[shownIdx]
+            frameIdx += 1
+            if frameIdx >= arr.count {
+                animPhase = "laptop_coding"; frameIdx = 0; codingLoops = 0
+            }
+        } else if animPhase == "laptop_coding" {
+            imageView.image = arr[frameIdx % arr.count]
+            frameIdx += 1
+            if frameIdx >= arr.count {
+                frameIdx = 0; codingLoops += 1
+                if codingLoops >= 2 { animPhase = "exit_laptop_coding"; frameIdx = 0 }
+            }
+        } else if animPhase == "build_snowman" || animPhase == "christmas_gift" {
+            imageView.image = arr[shownIdx]
+            frameIdx += 1
+            if frameIdx >= arr.count {
+                animPhase = "idle"; frameIdx = 0; idleCooldown = 52
+                if relX < 0.985 { scootMode = "return_home"; animPhase = "walk_right" }
+            }
+        } else if animPhase == "weights" {
+            imageView.image = arr[frameIdx % arr.count]
+            frameIdx += 1
+            if frameIdx >= arr.count * 2 { animPhase = "idle"; frameIdx = 0; idleCooldown = 52 }
+        } else if animPhase.hasPrefix("exit_") {
             imageView.image = arr[shownIdx]
             frameIdx += 1
             if frameIdx >= arr.count {
@@ -568,12 +674,43 @@ final class ClawdPetController: NSObject {
         } else {
             imageView.image = arr[frameIdx % arr.count]
             frameIdx += 1
+            let curM = NSEvent.mouseLocation
+            if !hasMouseLoc { hasMouseLoc = true; lastMouseLoc = curM }
+            else {
+                let moved = hypot(curM.x - lastMouseLoc.x, curM.y - lastMouseLoc.y)
+                if moved >= 10 {
+                    lastMouseLoc = curM; mouseStillTicks = 0
+                    if moved >= 42 && agentState == "snooze" && activeProp == "none" && activeSessions.isEmpty && !compacting {
+                        agentState = "idle"; animPhase = "stretch"; nextPhase = "idle"; frameIdx = 0; idleCooldown = 160
+                    }
+                }
+            }
+            if animPhase == "headphones" && wantIdleHeadphones && !compacting && activeSessions.isEmpty {
+                chillTicks += 1
+                if chillTicks >= 44 { wantIdleHeadphones = false; chillTicks = 0; idleCooldown = 310; reconcileProp() }
+            } else if animPhase == "idle" && !cloudActive && !dragging && flightMode.isEmpty && scootMode.isEmpty && activeProp == "none" && agentState == "idle" && activeSessions.isEmpty && !compacting {
+                mouseStillTicks += 1
+                if mouseStillTicks >= 1260 {
+                    agentState = "snooze"; animPhase = "snooze"; frameIdx = 0
+                } else {
+                    idleCooldown -= 1
+                    if idleCooldown <= 0 {
+                        let all = ["build_snowman", "laptop_coding", "christmas_gift", "headphones", "weights"].filter { $0 != lastIdleShow }
+                        if let pick = all.randomElement() { triggerIdleShow(pick) }
+                        idleCooldown = Int.random(in: 250...440)
+                    }
+                }
+            } else if !cloudActive && !dragging && flightMode.isEmpty && activeSessions.isEmpty && !compacting && agentState == "idle" {
+                mouseStillTicks += 1
+            }
         }
     }
 
     func applyState(_ st: String, label: String, sessionId: String) {
+        mouseStillTicks = 0
         let sid = sessionId.isEmpty ? "default" : sessionId
         if !label.isEmpty { statusLabel = label }
+        if st != "idle" { cancelIdleShow(); wantIdleHeadphones = false }
         if st == "compacting" {
             compacting = true; agentState = "compacting"
         } else if st == "running" {
@@ -608,7 +745,7 @@ final class ClawdPetController: NSObject {
                 let n = read(cfd, &buf, buf.count)
                 let req = n > 0 ? String(bytes: buf[0..<n], encoding: .utf8) ?? "" : ""
                 if req.contains("GET /health") {
-                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.1.0\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
+                    let body = "{\"ok\":true,\"pet\":\"clawd\",\"version\":\"2.2.0\",\"mode\":\"standalone\",\"anchor\":\"input-rim\"}"
                     let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\n\r\n\(body)"
                     _ = resp.withCString { write(cfd, $0, strlen($0)) }
                 } else if req.contains("POST /state") {

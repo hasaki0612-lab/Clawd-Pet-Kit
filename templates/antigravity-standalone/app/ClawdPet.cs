@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT-0
-// Clawd Standalone Desktop Pet v2.1.0 for Google Antigravity (Windows .NET Framework 4.x WPF).
+// Clawd Standalone Desktop Pet v2.2.0 for Google Antigravity (Windows .NET Framework 4.x WPF).
 // - Pixel-perfect anchoring onto Antigravity's real composer card (`surface-composer`) via read-only
 //   Windows UI Automation on a background thread (auto-adapts to sidebar toggle, split panes,
 //   multi-line input growth, HiDPI, and dark/light theme; hides cleanly when covered by other apps).
@@ -193,7 +193,7 @@ namespace ClawdStandalonePet
     public class ClawdWindow : Window
     {
         private const int PORT = 47831;
-        private const string VERSION = "2.1.0";
+        private const string VERSION = "2.2.0";
         private const double GRID_W = 48.0;
         private const double GRID_H = 44.0;
         private const double FEET_Y = 36.0;
@@ -338,7 +338,10 @@ namespace ClawdStandalonePet
         private int _forcedJumpFrame = -1;
         private int _typingCycles = 0;
         private int _chillTicks = 0;
-        private int _idleTicks = 0;
+        private double _mouseStillSec = 0.0;
+        private int _lastCursorX = int.MinValue;
+        private int _lastCursorY = int.MinValue;
+        private double _lastCursorPollSec = 0.0;
 
         // Unified 60fps VSync loop clocks
         private double _lastRenderSec = 0.0;
@@ -361,10 +364,16 @@ namespace ClawdStandalonePet
         private double _uiaNudgeX = 0.0;              // optional Shift+Drag / Nudge offset on top of exact UIA rect
         private double _uiaNudgeY = 0.0;
         private double _inputRimRelX = 1.0;
-        private string _roamState = "home"; // home | stroll_out | stroll_pause | return_home
+        private string _roamState = "home"; // home | scoot_left | stroll_out | stroll_pause | return_home
         private double _strollTargetRel = 1.0;
-        private int _roamCooldown = 14;
-        private int _strollHopsLeft = 0;
+        private double _midStopRel = -1.0;
+        private string _midStopMode = "";
+        private double _nextBeatSec = 15.0;
+        private bool _didFirstBeat = false;
+        private bool _didStrollShow = false;
+        private string _pendingIdleShow = "";
+        private string _lastIdleShow = "";
+        private int _codingLoops = 0;
         private readonly string _anchorConfigPath;
 
         // Drag, inertia tilt, Newtonian flight & post-drag resume
@@ -493,7 +502,9 @@ namespace ClawdStandalonePet
                 "drag_dangle", "freefall", "land_dust", "ta_da", "rim_duck",
                 "enter_headphones", "headphones", "exit_headphones",
                 "enter_sweep", "sweep", "exit_sweep",
-                "enter_juggle", "juggle", "exit_juggle"
+                "enter_juggle", "juggle", "exit_juggle",
+                "build_snowman", "christmas_gift",
+                "enter_laptop_coding", "laptop_coding", "exit_laptop_coding"
             };
             foreach (string name in names)
             {
@@ -690,17 +701,42 @@ namespace ClawdStandalonePet
                 _activeSessions.Clear();
                 _compacting = false;
                 _agentState = "idle";
+                CancelIdleShow();
                 _wantIdleHeadphones = !_wantIdleHeadphones;
                 _chillTicks = 0;
                 ReconcileProp();
                 UpdateChip();
             };
 
+            var mIdleShows = new MenuItem { Header = "Preview Idle Animations" };
+            var mSnow = new MenuItem { Header = "Build Snowman (In Place)" };
+            mSnow.Click += (s, e) => TriggerIdlePreview("build_snowman");
+            var mXmas = new MenuItem { Header = "Christmas Gift Mini-Clawd" };
+            mXmas.Click += (s, e) => TriggerIdlePreview("christmas_gift");
+            var mCodeIdle = new MenuItem { Header = "Laptop Coding" };
+            mCodeIdle.Click += (s, e) => TriggerIdlePreview("laptop_coding");
+            var mWeights = new MenuItem { Header = "Mini Weights" };
+            mWeights.Click += (s, e) => TriggerIdlePreview("weights");
+            var mSnooze = new MenuItem { Header = "Snooze (Z z z)" };
+            mSnooze.Click += (s, e) =>
+            {
+                if (_dragging || _flight != null) return;
+                _activeSessions.Clear(); _sessionCount = 0; _compacting = false; _wantIdleHeadphones = false;
+                _activeProp = "none"; CancelPropBeat(); CancelIdleShow();
+                _agentState = "snooze"; _animPhase = "snooze"; _frameIdx = 0;
+                UpdateChip();
+            };
+            mIdleShows.Items.Add(mSnow);
+            mIdleShows.Items.Add(mXmas);
+            mIdleShows.Items.Add(mCodeIdle);
+            mIdleShows.Items.Add(mWeights);
+            mIdleShows.Items.Add(mSnooze);
+
             var mDone = new MenuItem { Header = "Preview: Stow & Cheer (^ ^)" };
             mDone.Click += (s, e) => { _activeSessions.Clear(); _compacting = false; ApplyExternalState("ready", "", "demo-1"); };
 
             var mIdle = new MenuItem { Header = "Set Idle" };
-            mIdle.Click += (s, e) => { _activeSessions.Clear(); _compacting = false; _wantIdleHeadphones = false; ApplyExternalState("idle", "", "demo-1"); };
+            mIdle.Click += (s, e) => { _activeSessions.Clear(); _compacting = false; _wantIdleHeadphones = false; CancelIdleShow(); ApplyExternalState("idle", "", "demo-1"); };
 
             var mFlights = new MenuItem { Header = "Preview Recovery Flights" };
             var mChute = new MenuItem { Header = "Parachute Drop" };
@@ -786,6 +822,7 @@ namespace ClawdStandalonePet
             menu.Items.Add(mJuggle);
             menu.Items.Add(mCompact);
             menu.Items.Add(mChill);
+            menu.Items.Add(mIdleShows);
             menu.Items.Add(mDone);
             menu.Items.Add(mIdle);
             menu.Items.Add(mFlights);
@@ -1251,9 +1288,11 @@ namespace ClawdStandalonePet
         private void StartCloudEntrance()
         {
             CancelPropBeat();
+            CancelIdleShow();
             _particles.ClearAll();
             _dockEdge = null;
             _roamState = "home";
+            _didStrollShow = false;
             _inputRimRelX = 1.0;
             _wantIdleHeadphones = false;
             _activeProp = "none";
@@ -1290,6 +1329,7 @@ namespace ClawdStandalonePet
         {
             if (_dragging) return;
             CancelPropBeat();
+            CancelIdleShow();
             _particles.ClearAll();
             _dockEdge = null;
             SyncTrackedRectsFromUia();
@@ -1335,10 +1375,27 @@ namespace ClawdStandalonePet
         {
             if (_dragging || _flight != null) return;
             if (_activeProp != "none" || HasWorkActive()) return;
-            _roamState = "home";
+            CancelIdleShow();
             _animPhase = "rim_duck";
             _nextPhase = "idle";
             _frameIdx = 0;
+        }
+
+        private void TriggerIdlePreview(string kind)
+        {
+            if (_dragging || _flight != null) return;
+            _activeSessions.Clear();
+            _sessionCount = 0;
+            _compacting = false;
+            _wantIdleHeadphones = false;
+            _activeProp = "none";
+            _agentState = "idle";
+            _mouseStillSec = 0.0;
+            _dockEdge = null;
+            CancelPropBeat();
+            CancelIdleShow();
+            StartIdleShow(kind);
+            UpdateChip();
         }
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -1439,12 +1496,161 @@ namespace ClawdStandalonePet
             return _compacting || _activeSessions.Count > 0 || _agentState == "needs_input" || _agentState == "blocked";
         }
 
+        private bool HasStrip(string name)
+        {
+            List<BitmapSource> list;
+            return _strips.TryGetValue(name, out list) && list != null && list.Count > 0;
+        }
+
+        private void ScheduleNextBeat(string kind)
+        {
+            // Inspired by clawd-on-desk (src/idle-activity.js): shorter first beat after idle entry,
+            // then calm steady spacing so she feels alive without ever feeling hyperactive!
+            if (kind == "pause")
+                _nextBeatSec = 10.0 + _rng.NextDouble() * 8.0; // 10-18s peaceful stop away from home
+            else if (kind == "first" || !_didFirstBeat)
+                _nextBeatSec = 12.0 + _rng.NextDouble() * 8.0; // 12-20s first lively beat
+            else
+                _nextBeatSec = 24.0 + _rng.NextDouble() * 18.0; // 24-42s calm companion cadence
+        }
+
+        private void CancelIdleShow()
+        {
+            _pendingIdleShow = "";
+            _midStopRel = -1.0;
+            _midStopMode = "";
+            _codingLoops = 0;
+            if (_roamState == "scoot_left")
+            {
+                _roamState = _inputRimRelX >= 0.985 ? "home" : "stroll_pause";
+            }
+        }
+
+        private double PickShortStrollTarget(double curRel, bool preferLeft)
+        {
+            // Balanced single-walk distance: 13%..40% of input-box width (never crosses edge-to-edge!)
+            double dist = 0.13 + _rng.NextDouble() * 0.27;
+            int dir = preferLeft ? -1 : (_rng.NextDouble() < 0.5 ? -1 : 1);
+            if (curRel >= 0.92) dir = -1;
+            else if (curRel <= 0.22) dir = 1;
+            double tgt = Clamp(curRel + dir * dist, 0.10, 0.95);
+            if (Math.Abs(tgt - curRel) < 0.11) tgt = Clamp(curRel - dir * dist, 0.10, 0.95);
+            return tgt;
+        }
+
+        private void StartShortWalk(double targetRel, string nextState, bool allowMidStop)
+        {
+            _strollTargetRel = Clamp(targetRel, 0.08, 1.0);
+            // Cap any single walk leg strictly to <= 40% of composer width
+            if (Math.Abs(_strollTargetRel - _inputRimRelX) > 0.40)
+            {
+                double sign = _strollTargetRel > _inputRimRelX ? 1.0 : -1.0;
+                _strollTargetRel = Clamp(_inputRimRelX + sign * 0.36, 0.08, 1.0);
+            }
+            _midStopRel = -1.0;
+            _midStopMode = "";
+            if (allowMidStop && Math.Abs(_strollTargetRel - _inputRimRelX) >= 0.15 && _rng.NextDouble() < 0.35)
+            {
+                double frac = 0.42 + _rng.NextDouble() * 0.20;
+                _midStopRel = _inputRimRelX + (_strollTargetRel - _inputRimRelX) * frac;
+                // Halfway stop: ~50% play an in-place idle animation, ~50% simply stop & chill quietly!
+                _midStopMode = (!_didStrollShow && _rng.NextDouble() < 0.50) ? "show" : "rest";
+            }
+            _roamState = nextState;
+            _animPhase = _strollTargetRel < _inputRimRelX ? "walk_left" : "walk_right";
+            _frameIdx = 0;
+        }
+
+        private string PickIdleShow(bool inPlaceOnly = false)
+        {
+            var pool = new List<KeyValuePair<string, int>>();
+            if (HasStrip("build_snowman")) pool.Add(new KeyValuePair<string, int>("build_snowman", 26));
+            if ((!inPlaceOnly || _inputRimRelX <= 0.755) && HasStrip("laptop_coding") && HasStrip("enter_laptop_coding") && HasStrip("exit_laptop_coding"))
+                pool.Add(new KeyValuePair<string, int>("laptop_coding", 23));
+            if ((!inPlaceOnly || _inputRimRelX <= 0.725) && HasStrip("christmas_gift")) pool.Add(new KeyValuePair<string, int>("christmas_gift", 21));
+            if (HasStrip("headphones")) pool.Add(new KeyValuePair<string, int>("headphones", 18));
+            if (HasStrip("weights")) pool.Add(new KeyValuePair<string, int>("weights", 12));
+            if (pool.Count == 0) return "";
+
+            var list = new List<KeyValuePair<string, int>>();
+            if (pool.Count > 1)
+            {
+                foreach (var kv in pool)
+                    if (kv.Key != _lastIdleShow) list.Add(kv);
+            }
+            if (list.Count == 0) list = pool;
+
+            int total = 0;
+            foreach (var kv in list) total += kv.Value;
+            double r = _rng.NextDouble() * total;
+            foreach (var kv in list)
+            {
+                r -= kv.Value;
+                if (r <= 0.0) return kv.Key;
+            }
+            return list[0].Key;
+        }
+
+        private bool StartIdleShow(string kind)
+        {
+            if (string.IsNullOrEmpty(kind)) return false;
+            _lastIdleShow = kind;
+            _didFirstBeat = true;
+            _midStopRel = -1.0;
+            _midStopMode = "";
+
+            if (kind == "headphones")
+            {
+                _wantIdleHeadphones = true;
+                _chillTicks = 0;
+                ReconcileProp();
+                return true;
+            }
+            if (kind == "weights")
+            {
+                _animPhase = "weights";
+                _nextPhase = "idle";
+                _frameIdx = 0;
+                return true;
+            }
+            if (kind == "build_snowman")
+            {
+                // Plays directly IN PLACE at any position on the input box — zero walk-left needed!
+                _pendingIdleShow = "";
+                _animPhase = "build_snowman";
+                _nextPhase = "idle";
+                _frameIdx = 0;
+                return true;
+            }
+            if (kind == "christmas_gift" || kind == "laptop_coding")
+            {
+                double safeRel = kind == "christmas_gift" ? 0.72 : 0.75;
+                if (_anchorMode == "input-rim" && _inputRimRelX > safeRel + 0.015)
+                {
+                    _pendingIdleShow = kind;
+                    _strollTargetRel = safeRel;
+                    _didStrollShow = true;
+                    _roamState = "scoot_left";
+                    _animPhase = "walk_left";
+                    _frameIdx = 0;
+                    return true;
+                }
+                _pendingIdleShow = "";
+                _codingLoops = 0;
+                _animPhase = kind == "christmas_gift" ? "christmas_gift" : "enter_laptop_coding";
+                _nextPhase = "idle";
+                _frameIdx = 0;
+                return true;
+            }
+            return false;
+        }
+
         private string DesiredProp()
         {
             if (_compacting) return _compactProp;
             if (_activeSessions.Count >= 2) return "juggle";
             if (_activeSessions.Count == 1) return "laptop";
-            if (_agentState == "idle" && _wantIdleHeadphones && _roamState == "home") return "headphones";
+            if (_agentState == "idle" && _wantIdleHeadphones && (_roamState == "home" || _roamState == "stroll_pause")) return "headphones";
             return "none";
         }
 
@@ -1483,7 +1689,8 @@ namespace ClawdStandalonePet
 
         private void ApplyExternalState(string st, string label, string sessionId)
         {
-            _idleTicks = 0;
+            _mouseStillSec = 0.0;
+            if (st != "idle") { _didFirstBeat = false; ScheduleNextBeat("first"); }
             _statusLabel = label ?? "";
             if (st != "lurk") _dockEdge = null;
             string sid = string.IsNullOrEmpty(sessionId) ? "default" : sessionId;
@@ -1542,7 +1749,8 @@ namespace ClawdStandalonePet
                 if (want == "none")
                 {
                     string target = TargetBareAnim();
-                    if (_animPhase != target && !IsOneShot(_animPhase))
+                    if (target != "idle") CancelIdleShow();
+                    if (_animPhase != target && !(target == "idle" && IsOneShot(_animPhase)))
                     {
                         _animPhase = target;
                         _frameIdx = 0;
@@ -1550,6 +1758,7 @@ namespace ClawdStandalonePet
                 }
                 else
                 {
+                    CancelIdleShow();
                     string enterA = PropEnterAnim(want);
                     string loopA = PropLoopAnim(want);
                     if (_animPhase != enterA && _animPhase != loopA)
@@ -1560,6 +1769,8 @@ namespace ClawdStandalonePet
                 }
                 return;
             }
+
+            CancelIdleShow();
 
             if (_activeProp != "none")
             {
@@ -1648,7 +1859,9 @@ namespace ClawdStandalonePet
                 || ph == "enter_headphones" || ph == "exit_headphones"
                 || ph == "cloud_hop" || ph == "parachute_land" || ph == "jetpack_land"
                 || ph == "ta_da" || ph == "land_dust" || ph == "rim_duck"
-                || ph == "stretch" || ph == "wave" || ph == "jump" || ph == "weights";
+                || ph == "stretch" || ph == "wave" || ph == "jump" || ph == "weights"
+                || ph == "build_snowman" || ph == "christmas_gift"
+                || ph == "enter_laptop_coding" || ph == "laptop_coding" || ph == "exit_laptop_coding";
         }
 
         // Exact DSH pastel 8-bit pixel palettes for both Dark & Light themes!
@@ -1800,10 +2013,11 @@ namespace ClawdStandalonePet
         private void OnSpriteMouseEnter(object sender, MouseEventArgs e)
         {
             if (_dragging || _flight != null) return;
-            _idleTicks = 0;
+            _mouseStillSec = 0.0;
             if (_agentState == "snooze")
             {
                 _agentState = "idle"; _animPhase = "stretch"; _nextPhase = "idle"; _frameIdx = 0;
+                _didFirstBeat = false; ScheduleNextBeat("first");
                 UpdateChip();
             }
             else if (_agentState == "idle" && _activeProp == "none" && (_animPhase == "idle" || _animPhase == "walk_left" || _animPhase == "walk_right"))
@@ -1836,10 +2050,11 @@ namespace ClawdStandalonePet
 
         private void OnSpriteMouseDown(object sender, MouseButtonEventArgs e)
         {
-            _idleTicks = 0;
+            _mouseStillSec = 0.0;
 
             if (e.ClickCount >= 2 && _flight == null && !HasWorkActive() && _activeProp == "none")
             {
+                CancelIdleShow();
                 _dockEdge = null; _agentState = "idle";
                 _animPhase = "ready"; _nextPhase = "idle"; _frameIdx = 0;
                 return;
@@ -1881,8 +2096,10 @@ namespace ClawdStandalonePet
                 _dragging = true;
                 _dockEdge = null;
                 CancelPropBeat();
+                CancelIdleShow();
                 _resumeTimer.Stop();
                 if (HasWorkActive()) _suspendedWork = true;
+                if (_agentState == "snooze") _agentState = "idle";
                 _activeProp = "none";
                 _wantIdleHeadphones = false;
                 _animPhase = "drag_dangle";
@@ -1997,6 +2214,7 @@ namespace ClawdStandalonePet
             }
             else if (!HasWorkActive() && _activeProp == "none")
             {
+                CancelIdleShow();
                 _dockEdge = null; _agentState = "idle";
                 _animPhase = "jump"; _nextPhase = "idle"; _frameIdx = 0;
                 ApplyAnchorPosition();
@@ -2123,17 +2341,19 @@ namespace ClawdStandalonePet
             if (Math.Abs(fx - maxL) > 16.0)
             {
                 _roamState = "stroll_pause";
-                _roamCooldown = 5;
-                _strollHopsLeft = 0;
+                _didStrollShow = false;
+                ScheduleNextBeat("pause");
             }
             else
             {
                 _inputRimRelX = 1.0;
                 _roamState = "home";
-                _roamCooldown = 14;
-                _strollHopsLeft = 0;
+                _didStrollShow = false;
+                _didFirstBeat = false;
+                ScheduleNextBeat("first");
             }
-            _idleTicks = 0;
+            CancelIdleShow();
+            _mouseStillSec = 0.0;
             Left = Math.Round(fx);
             Top = targetTop;
 
@@ -2563,28 +2783,141 @@ namespace ClawdStandalonePet
                         && !_compacting && _activeSessions.Count == 0
                         && _agentState == "idle" && _activeProp == "none";
 
+                    // Poll OS cursor every 200ms (clawd-on-desk mouseStillSince pattern):
+                    // Clawd stays awake while you're moving your mouse; sleeps ONLY after 2 min of true stillness!
+                    if (nowSec - _lastCursorPollSec >= 0.20)
+                    {
+                        _lastCursorPollSec = nowSec;
+                        POINT cpt;
+                        if (GetCursorPos(out cpt))
+                        {
+                            if (_lastCursorX == int.MinValue)
+                            {
+                                _lastCursorX = cpt.X; _lastCursorY = cpt.Y;
+                            }
+                            else
+                            {
+                                double moved = Hypot(cpt.X - _lastCursorX, cpt.Y - _lastCursorY);
+                                if (moved >= 10.0)
+                                {
+                                    _lastCursorX = cpt.X; _lastCursorY = cpt.Y;
+                                    _mouseStillSec = 0.0;
+                                    if (moved >= 42.0 && _agentState == "snooze" && _activeProp == "none" && !_suspendedWork && _activeSessions.Count == 0)
+                                    {
+                                        _agentState = "idle";
+                                        _animPhase = "stretch";
+                                        _nextPhase = "idle";
+                                        _frameIdx = 0;
+                                        _didFirstBeat = false;
+                                        ScheduleNextBeat("first");
+                                        UpdateChip();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (!_suspendedWork && !_compacting && _activeSessions.Count == 0 && _agentState == "idle")
+                    {
+                        _mouseStillSec += dt;
+                    }
+                    if (pureIdle && _animPhase == "idle" && _nextBeatSec > 0.0)
+                    {
+                        _nextBeatSec -= dt;
+                    }
+
                     if (pureIdle && (_animPhase == "walk_left" || _animPhase == "walk_right"))
                     {
                         double span = Math.Max(1.0, maxL - minL);
-                        double speed = _roamState == "return_home" ? 26.0 : 33.0;
+                        double speed = _roamState == "scoot_left" ? 38.0 : (_roamState == "return_home" ? 24.0 : 26.0);
                         double curLeft = minL + span * _inputRimRelX;
                         double nextLeft = Clamp(curLeft + (_animPhase == "walk_right" ? speed * dt : -speed * dt), minL, maxL);
+                        double prevRel = _inputRimRelX;
                         _inputRimRelX = Clamp((nextLeft - minL) / span, 0.0, 1.0);
+                        bool crossedMid = _midStopRel >= 0.0 && (
+                            (_animPhase == "walk_left" && prevRel >= _midStopRel && _inputRimRelX <= _midStopRel) ||
+                            (_animPhase == "walk_right" && prevRel <= _midStopRel && _inputRimRelX >= _midStopRel));
 
-                        if (_roamState == "stroll_out" && Math.Abs(_inputRimRelX - _strollTargetRel) < 0.025)
+                        if (_roamState == "scoot_left" && _inputRimRelX <= _strollTargetRel + 0.015)
                         {
+                            _inputRimRelX = _strollTargetRel;
+                            _roamState = "stroll_pause";
+                            string pend = _pendingIdleShow;
+                            _pendingIdleShow = "";
+                            _codingLoops = 0;
+                            _frameIdx = 0;
+                            if (pend == "christmas_gift")
+                            {
+                                _animPhase = "christmas_gift";
+                                _nextPhase = "idle";
+                            }
+                            else if (pend == "laptop_coding")
+                            {
+                                _animPhase = "enter_laptop_coding";
+                                _nextPhase = "idle";
+                            }
+                            else
+                            {
+                                _animPhase = "idle";
+                                ScheduleNextBeat("pause");
+                            }
+                        }
+                        else if (crossedMid)
+                        {
+                            // Mid-walk stop: either play an in-place idle animation OR pause quietly right on the spot!
+                            string mode = _midStopMode;
+                            _midStopRel = -1.0;
+                            _midStopMode = "";
+                            _roamState = "stroll_pause";
+                            if (mode == "show")
+                            {
+                                _didStrollShow = true;
+                                if (!StartIdleShow(PickIdleShow(true)))
+                                {
+                                    _animPhase = "idle";
+                                    _frameIdx = 0;
+                                    ScheduleNextBeat("pause");
+                                }
+                            }
+                            else
+                            {
+                                _animPhase = "idle";
+                                _frameIdx = 0;
+                                ScheduleNextBeat("pause");
+                            }
+                        }
+                        else if (_roamState == "stroll_out" && Math.Abs(_inputRimRelX - _strollTargetRel) < 0.020)
+                        {
+                            _inputRimRelX = _strollTargetRel;
+                            _midStopRel = -1.0;
+                            _midStopMode = "";
                             _roamState = "stroll_pause";
                             _animPhase = "idle";
                             _frameIdx = 0;
-                            _roamCooldown = 9 + _rng.Next(9);
+                            ScheduleNextBeat("pause");
                         }
-                        else if (_roamState == "return_home" && _inputRimRelX >= 0.992)
+                        else if (_roamState == "return_home" && _inputRimRelX >= _strollTargetRel - 0.015)
                         {
-                            _inputRimRelX = 1.0;
-                            _roamState = "home";
-                            _animPhase = "idle";
-                            _frameIdx = 0;
-                            _roamCooldown = 11 + _rng.Next(11);
+                            _midStopRel = -1.0;
+                            _midStopMode = "";
+                            if (_strollTargetRel >= 0.985 || _inputRimRelX >= 0.985)
+                            {
+                                _inputRimRelX = 1.0;
+                                _roamState = "home";
+                                _didStrollShow = false;
+                                _animPhase = "idle";
+                                _frameIdx = 0;
+                                ScheduleNextBeat("steady");
+                            }
+                            else
+                            {
+                                // Finished a <= 40% return leg; pause peacefully before continuing home!
+                                _inputRimRelX = _strollTargetRel;
+                                _roamState = "stroll_pause";
+                                _animPhase = "idle";
+                                _frameIdx = 0;
+                                ScheduleNextBeat("pause");
+                            }
                         }
                     }
 
@@ -2633,6 +2966,9 @@ namespace ClawdStandalonePet
         private double GetStepSeconds(string ap)
         {
             if (ap == "jump" && _forcedJumpFrame >= 0) return 0.030;
+            if (ap == "enter_laptop_coding" || ap == "exit_laptop_coding") return 0.095;
+            if (ap == "laptop_coding") return 0.105;
+            if (ap == "build_snowman" || ap == "christmas_gift") return 0.135;
             if (ap.StartsWith("enter_") || ap.StartsWith("exit_")) return 0.088;
             if (ap == "juggle") return 0.076;
             if (ap == "typing" || ap == "sweep") return 0.094;
@@ -2670,71 +3006,58 @@ namespace ClawdStandalonePet
                 if (_activeProp == "headphones" && _animPhase == "headphones")
                 {
                     _chillTicks++;
-                    if (_chillTicks > 48)
+                    if (_chillTicks >= 40)
                     {
                         _chillTicks = 0;
                         _wantIdleHeadphones = false;
-                        _roamCooldown = 14;
+                        ScheduleNextBeat(_inputRimRelX < 0.985 ? "pause" : "steady");
                         ReconcileProp();
                     }
                 }
                 else if (_activeProp == "none" && _animPhase == "idle")
                 {
-                    _idleTicks++;
-                    if (_patrolEnabled || _roamState == "stroll_pause")
+                    // Sleep ONLY after 120s (2 full minutes) of real OS mouse stillness (never while user is active!)
+                    if (_mouseStillSec >= 120.0 && _roamState == "home")
                     {
-                        _roamCooldown--;
-                        if (_roamCooldown <= 0)
+                        _agentState = "snooze";
+                        _animPhase = "snooze";
+                        _frameIdx = 0;
+                        UpdateChip();
+                    }
+                    else if (_mouseStillSec >= 120.0 && _roamState == "stroll_pause")
+                    {
+                        StartShortWalk(1.0, "return_home", false);
+                    }
+                    else if (_nextBeatSec <= 0.0)
+                    {
+                        if (_roamState == "home")
                         {
-                            if (_roamState == "home" && _patrolEnabled)
+                            // Calm companion beat (every 24-42s): ~65% idle animation, ~35% leisurely 13-40% stroll!
+                            _didFirstBeat = true;
+                            if (!_patrolEnabled || _rng.NextDouble() < 0.65)
                             {
-                                double roll = _rng.NextDouble();
-                                if (roll < 0.22)
-                                {
-                                    _wantIdleHeadphones = true;
-                                    _chillTicks = 0;
-                                    ReconcileProp();
-                                }
-                                else if (roll < 0.30)
-                                {
-                                    _animPhase = "weights";
-                                    _nextPhase = "idle";
-                                    _frameIdx = 0;
-                                    _roamCooldown = 12 + _rng.Next(10);
-                                }
-                                else
-                                {
-                                    _roamState = "stroll_out";
-                                    _strollHopsLeft = _rng.NextDouble() < 0.45 ? 1 : 0;
-                                    _strollTargetRel = 0.06 + _rng.NextDouble() * 0.76;
-                                    _animPhase = _strollTargetRel < _inputRimRelX ? "walk_left" : "walk_right";
-                                    _frameIdx = 0;
-                                }
+                                if (!StartIdleShow(PickIdleShow(false)))
+                                    ScheduleNextBeat("steady");
                             }
-                            else if (_roamState == "stroll_pause")
+                            else
                             {
-                                if (_patrolEnabled && _strollHopsLeft > 0)
-                                {
-                                    _strollHopsLeft--;
-                                    _strollTargetRel = 0.08 + _rng.NextDouble() * 0.78;
-                                    if (Math.Abs(_strollTargetRel - _inputRimRelX) < 0.12)
-                                        _strollTargetRel = _inputRimRelX > 0.45 ? 0.18 : 0.72;
-                                    _roamState = "stroll_out";
-                                    _animPhase = _strollTargetRel < _inputRimRelX ? "walk_left" : "walk_right";
-                                    _frameIdx = 0;
-                                }
-                                else
-                                {
-                                    _roamState = "return_home";
-                                    _animPhase = "walk_right";
-                                    _frameIdx = 0;
-                                }
+                                _didStrollShow = false;
+                                StartShortWalk(PickShortStrollTarget(_inputRimRelX, true), "stroll_out", true);
                             }
                         }
-                    }
-                    if (_idleTicks > 300 && _roamState == "home" && _animPhase == "idle")
-                    {
-                        _agentState = "snooze"; _animPhase = "snooze"; _frameIdx = 0; UpdateChip();
+                        else if (_roamState == "stroll_pause")
+                        {
+                            if (!_didStrollShow && _rng.NextDouble() < 0.42)
+                            {
+                                _didStrollShow = true;
+                                if (!StartIdleShow(PickIdleShow(false)))
+                                    StartShortWalk(1.0, "return_home", false);
+                            }
+                            else
+                            {
+                                StartShortWalk(1.0, "return_home", !_didStrollShow);
+                            }
+                        }
                     }
                 }
             }
@@ -2809,12 +3132,79 @@ namespace ClawdStandalonePet
                 return;
             }
 
+            if (_animPhase == "build_snowman" || _animPhase == "christmas_gift")
+            {
+                int n = CountOf(_animPhase);
+                SetFrame(_animPhase, Math.Min(_frameIdx, n - 1), false);
+                _frameIdx++;
+                if (_frameIdx >= n)
+                {
+                    _animPhase = "idle";
+                    _frameIdx = 0;
+                    ScheduleNextBeat(_roamState == "stroll_pause" ? "pause" : "steady");
+                    if (!_suspendedWork) ReconcileProp();
+                }
+                return;
+            }
+
+            if (_animPhase == "enter_laptop_coding")
+            {
+                int n = CountOf("enter_laptop_coding");
+                SetFrame("enter_laptop_coding", Math.Min(_frameIdx, n - 1), false);
+                _frameIdx++;
+                if (_frameIdx >= n)
+                {
+                    _animPhase = "laptop_coding";
+                    _frameIdx = 0;
+                    _codingLoops = 0;
+                }
+                return;
+            }
+
+            if (_animPhase == "laptop_coding")
+            {
+                int n = CountOf("laptop_coding");
+                SetFrame("laptop_coding", _frameIdx % n, false);
+                _frameIdx++;
+                if (_frameIdx >= n)
+                {
+                    _frameIdx = 0;
+                    _codingLoops++;
+                    if (_codingLoops >= 2)
+                    {
+                        _animPhase = "exit_laptop_coding";
+                        _frameIdx = 0;
+                    }
+                }
+                return;
+            }
+
+            if (_animPhase == "exit_laptop_coding")
+            {
+                int n = CountOf("exit_laptop_coding");
+                SetFrame("exit_laptop_coding", Math.Min(_frameIdx, n - 1), false);
+                _frameIdx++;
+                if (_frameIdx >= n)
+                {
+                    _animPhase = "idle";
+                    _frameIdx = 0;
+                    ScheduleNextBeat(_roamState == "stroll_pause" ? "pause" : "steady");
+                    if (!_suspendedWork) ReconcileProp();
+                }
+                return;
+            }
+
             if (_animPhase == "weights")
             {
                 int n = CountOf("weights");
                 SetFrame("weights", _frameIdx % n, false);
                 _frameIdx++;
-                if (_frameIdx >= n * 2) { _animPhase = "idle"; _frameIdx = 0; }
+                if (_frameIdx >= n * 2)
+                {
+                    _animPhase = "idle";
+                    _frameIdx = 0;
+                    ScheduleNextBeat(_roamState == "stroll_pause" ? "pause" : "steady");
+                }
                 return;
             }
 

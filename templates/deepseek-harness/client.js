@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT-0
-// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.0.4).
+// Official DeepSeek Harness Client Plugin (@local/clawd-pet v2.1.0).
 // Architecture (zero-jitter, zero-clobber):
 // - Registers a 0-height invisible anchor marker inside `conversation.input.overlay` (`.overlayAnchor`
 //   at top=0 of `[data-composer-card]`), so Clawd NEVER adds children, height, overflow, or scrollbars
@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     const React = require('react');
     const h = React.createElement;
 
-    // Replaced by production packager with 48x44 v3 sprite frames, OR by pack.py with a user's 8x11 atlas PNG data URL.
+    // Replaced by production packager with 48x44 v4 sprite frames, OR by pack.py with a user's 8x11 atlas PNG data URL.
     const SPRITE_DATA = /*__SPRITE_DATA_PLACEHOLDER__*/ null;
     const ATLAS_DATA_URL = /*__ATLAS_DATA_URL_PLACEHOLDER__*/ null;
 
@@ -63,6 +63,16 @@ window.__ModuleLoader__.load({
       'd': '#ECC46E',
       'e': '#EB9274',
       'f': '#C49C64',
+      'g': '#D84A4A',
+      'h': '#A63438',
+      'i': '#4F9A66',
+      'j': '#326E47',
+      'k': '#F08CA8',
+      'l': '#7CC5E8',
+      'm': '#CAD4E0',
+      'n': '#F6FAFF',
+      'o': '#A6B8CE',
+      'p': '#F28438',
     };
 
     const SPINNER = ['\u00B7', '\u2722', '\u2733', '\u2736', '\u273B', '\u273D', '\u273B', '\u2736', '\u2733', '\u2722'];
@@ -422,9 +432,17 @@ window.__ModuleLoader__.load({
           relX: typeof shared.relX === 'number' ? shared.relX : 1.0,
           roamState: shared.roamState || 'home',
           strollTargetRel: 1.0,
-          roamCooldown: 14,
-          strollHopsLeft: 0,
-          idleTicks: 0,
+          midStopRel: -1,
+          midStopMode: '',
+          nextBeatSec: 15,
+          didFirstBeat: false,
+          didStrollShow: false,
+          pendingIdleShow: '',
+          lastIdleShow: '',
+          codingLoops: 0,
+          mouseStillSec: 0,
+          lastActiveMouseX: -9999,
+          lastActiveMouseY: -9999,
           chillTicks: 0,
           curX: 0,
           curY: 0,
@@ -484,6 +502,119 @@ window.__ModuleLoader__.load({
         function clearPropBeat(st) {
           if (st.propBeatTimer) { clearTimeout(st.propBeatTimer); st.propBeatTimer = null; }
         }
+        function scheduleNextBeat(st, kind) {
+          // Inspired by clawd-on-desk (src/idle-activity.js): shorter first beat after idle entry,
+          // then calm steady spacing so she feels alive without ever being noisy or distracting!
+          if (kind === 'pause') {
+            st.nextBeatSec = 10 + Math.random() * 8; // 10-18s peaceful stop away from home
+          } else if (kind === 'first' || !st.didFirstBeat) {
+            st.nextBeatSec = 12 + Math.random() * 8; // 12-20s first lively beat
+          } else {
+            st.nextBeatSec = 24 + Math.random() * 18; // 24-42s calm companion cadence
+          }
+        }
+        function cancelIdleShow(st) {
+          st.pendingIdleShow = '';
+          st.midStopRel = -1;
+          st.midStopMode = '';
+          st.codingLoops = 0;
+          if (st.roamState === 'scoot_left') {
+            st.roamState = st.relX >= 0.985 ? 'home' : 'stroll_pause';
+          }
+        }
+        function pickShortStrollTarget(curRel, preferLeft) {
+          // Balanced single-walk distance: 13%..40% of input-box width (never crosses edge-to-edge!)
+          const dist = 0.13 + Math.random() * 0.27;
+          let dir = preferLeft ? -1 : (Math.random() < 0.5 ? -1 : 1);
+          if (curRel >= 0.92) dir = -1;
+          else if (curRel <= 0.22) dir = 1;
+          let tgt = clamp(curRel + dir * dist, 0.10, 0.95);
+          if (Math.abs(tgt - curRel) < 0.11) tgt = clamp(curRel - dir * dist, 0.10, 0.95);
+          return tgt;
+        }
+        function startShortWalk(st, targetRel, nextState, allowMidStop) {
+          st.strollTargetRel = clamp(targetRel, 0.08, 1.0);
+          // Cap any single walk segment strictly to <= 40% of composer width
+          if (Math.abs(st.strollTargetRel - st.relX) > 0.40) {
+            st.strollTargetRel = clamp(st.relX + Math.sign(st.strollTargetRel - st.relX) * 0.36, 0.08, 1.0);
+          }
+          st.midStopRel = -1;
+          st.midStopMode = '';
+          if (allowMidStop && Math.abs(st.strollTargetRel - st.relX) >= 0.15 && Math.random() < 0.35) {
+            const frac = 0.42 + Math.random() * 0.20;
+            st.midStopRel = st.relX + (st.strollTargetRel - st.relX) * frac;
+            // Halfway stop: ~50% play an in-place idle animation, ~50% simply stop & chill quietly!
+            st.midStopMode = (!st.didStrollShow && Math.random() < 0.50) ? 'show' : 'rest';
+          }
+          st.roamState = nextState;
+          st.animPhase = (st.strollTargetRel < st.relX) ? 'walk_left' : 'walk_right';
+          st.frameIdx = 0;
+        }
+        function pickIdleShow(st, inPlaceOnly) {
+          const pool = [];
+          if (hasSprite('build_snowman')) pool.push(['build_snowman', 26]);
+          if ((!inPlaceOnly || st.relX <= 0.755) && hasSprite('laptop_coding') && hasSprite('enter_laptop_coding') && hasSprite('exit_laptop_coding')) pool.push(['laptop_coding', 23]);
+          if ((!inPlaceOnly || st.relX <= 0.725) && hasSprite('christmas_gift')) pool.push(['christmas_gift', 21]);
+          if (hasSprite('headphones')) pool.push(['headphones', 18]);
+          if (hasSprite('weights')) pool.push(['weights', 12]);
+          if (!pool.length) return '';
+          const filtered = pool.length > 1 ? pool.filter((item) => item[0] !== st.lastIdleShow) : pool;
+          const list = filtered.length ? filtered : pool;
+          let total = 0;
+          for (let i = 0; i < list.length; i++) total += list[i][1];
+          let r = Math.random() * total;
+          for (let i = 0; i < list.length; i++) {
+            r -= list[i][1];
+            if (r <= 0) return list[i][0];
+          }
+          return list[0][0];
+        }
+        function startIdleShow(st, kind) {
+          if (!kind) return false;
+          st.lastIdleShow = kind;
+          st.didFirstBeat = true;
+          st.midStopRel = -1;
+          st.midStopMode = '';
+          if (kind === 'headphones') {
+            st.wantIdleHeadphones = true;
+            st.chillTicks = 40;
+            reconcile(st, true);
+            return true;
+          }
+          if (kind === 'weights') {
+            st.animPhase = 'weights';
+            st.nextPhase = 'idle';
+            st.frameIdx = 0;
+            return true;
+          }
+          if (kind === 'build_snowman') {
+            // Plays directly IN PLACE at any position on the input box — zero walk-left needed!
+            st.pendingIdleShow = '';
+            st.animPhase = 'build_snowman';
+            st.nextPhase = 'idle';
+            st.frameIdx = 0;
+            return true;
+          }
+          if (kind === 'christmas_gift' || kind === 'laptop_coding') {
+            const safeRel = kind === 'christmas_gift' ? 0.72 : 0.75;
+            if (st.relX > safeRel + 0.015) {
+              st.pendingIdleShow = kind;
+              st.strollTargetRel = safeRel;
+              st.didStrollShow = true;
+              st.roamState = 'scoot_left';
+              st.animPhase = 'walk_left';
+              st.frameIdx = 0;
+              return true;
+            }
+            st.pendingIdleShow = '';
+            st.codingLoops = 0;
+            st.animPhase = kind === 'christmas_gift' ? 'christmas_gift' : 'enter_laptop_coding';
+            st.nextPhase = 'idle';
+            st.frameIdx = 0;
+            return true;
+          }
+          return false;
+        }
         function reconcile(st, instant) {
           if (st.dragging || st.flight || st.suspendedWork) return;
           const want = desiredProp(st);
@@ -491,17 +622,24 @@ window.__ModuleLoader__.load({
             clearPropBeat(st);
             const target = want === 'none' ? desiredBarePhase(st) : propLoopPhase(want);
             if (want !== 'none') {
+              cancelIdleShow(st);
               if (st.animPhase !== propEnterPhase(want) && st.animPhase !== target) {
                 st.animPhase = target; st.frameIdx = 0;
               }
             } else {
-              const playful = ['wave', 'jump', 'rim_duck', 'ta_da', 'jetpack_land', 'parachute_land', 'land_dust', 'cloud_hop', 'walk_left', 'walk_right', 'weights', 'stretch'];
+              if (target !== 'idle') cancelIdleShow(st);
+              const playful = [
+                'wave', 'jump', 'rim_duck', 'ta_da', 'jetpack_land', 'parachute_land', 'land_dust',
+                'cloud_hop', 'walk_left', 'walk_right', 'weights', 'stretch',
+                'build_snowman', 'christmas_gift', 'enter_laptop_coding', 'laptop_coding', 'exit_laptop_coding',
+              ];
               if (!(target === 'idle' && playful.indexOf(st.animPhase) >= 0) && st.animPhase !== target) {
                 st.animPhase = target; st.frameIdx = 0;
               }
             }
             return;
           }
+          cancelIdleShow(st);
           clearPropBeat(st);
           if (st.activeProp !== 'none') {
             const ex = propExitPhase(st.activeProp);
@@ -551,7 +689,9 @@ window.__ModuleLoader__.load({
           if (runningCount > 0 || compacting || st.pending || failed) {
             st.wantIdleHeadphones = false;
             st.isSnoozing = false;
-            st.idleTicks = 0;
+            st.mouseStillSec = 0;
+            st.didFirstBeat = false;
+            scheduleNextBeat(st, 'first');
             if (st.completedTimer) { clearTimeout(st.completedTimer); st.completedTimer = null; }
             st.completed = false;
             if (runningCount > prevCount) {
@@ -817,12 +957,13 @@ window.__ModuleLoader__.load({
             const span = Math.max(1, tm.maxX - tm.minX);
             st.relX = clamp((fx - tm.minX) / span, 0, 1);
             if (Math.abs(fx - tm.homeX) > 16) {
-              st.roamState = 'stroll_pause'; st.roamCooldown = 5; st.strollHopsLeft = 0;
+              st.roamState = 'stroll_pause'; st.didStrollShow = false; scheduleNextBeat(st, 'pause');
             } else {
               st.relX = 1.0;
-              st.roamState = 'home'; st.roamCooldown = 14; st.strollHopsLeft = 0;
+              st.roamState = 'home'; st.didStrollShow = false; st.didFirstBeat = false; scheduleNextBeat(st, 'first');
             }
-            st.idleTicks = 0;
+            cancelIdleShow(st);
+            st.mouseStillSec = 0;
             setChipLift(0);
             canvas.style.transform = '';
             applyActorPos();
@@ -1181,6 +1322,9 @@ window.__ModuleLoader__.load({
               st.dragging = true;
               st.flight = null;
               st.forcedJumpFrame = -1;
+              st.mouseStillSec = 0;
+              st.isSnoozing = false;
+              cancelIdleShow(st);
               clearPropBeat(st);
               if (st.resumeTimer) { clearTimeout(st.resumeTimer); st.resumeTimer = null; }
               if (st.runningCount > 0 || st.compacting || st.pending || st.failed) {
@@ -1217,17 +1361,44 @@ window.__ModuleLoader__.load({
             if (stRef.current.dragPointerId >= 0) releaseDrag(true);
           }
 
+          function noteUserPresence(st, wakeDist) {
+            st.mouseStillSec = 0;
+            if (wakeDist && st.isSnoozing && !st.dragging && !st.flight && st.activeProp === 'none') {
+              st.isSnoozing = false;
+              st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
+              st.didFirstBeat = false;
+              scheduleNextBeat(st, 'first');
+            }
+          }
+
           function onWinMouseMove(e) {
-            stRef.current.mouseX = e.clientX;
-            stRef.current.mouseY = e.clientY;
+            const st = stRef.current;
+            st.mouseX = e.clientX;
+            st.mouseY = e.clientY;
+            if (st.lastActiveMouseX < -9000) {
+              st.lastActiveMouseX = e.clientX;
+              st.lastActiveMouseY = e.clientY;
+              return;
+            }
+            const moved = Math.hypot(e.clientX - st.lastActiveMouseX, e.clientY - st.lastActiveMouseY);
+            if (moved >= 8) {
+              st.lastActiveMouseX = e.clientX;
+              st.lastActiveMouseY = e.clientY;
+              noteUserPresence(st, moved >= 36);
+            }
+          }
+
+          function onWinKeyDown() {
+            noteUserPresence(stRef.current, true);
           }
 
           function onHover() {
             const st = stRef.current;
             if (st.dragging || st.flight || st.activeProp !== 'none') return;
-            st.idleTicks = 0;
+            st.mouseStillSec = 0;
             if (st.isSnoozing) {
               st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
+              st.didFirstBeat = false; scheduleNextBeat(st, 'first');
             } else if (st.runningCount === 0 && !st.pending && !st.failed && ['idle', 'walk_left', 'walk_right'].indexOf(st.animPhase) >= 0) {
               st.animPhase = 'wave'; st.nextPhase = 'idle'; st.frameIdx = 0;
             }
@@ -1237,12 +1408,14 @@ window.__ModuleLoader__.load({
             const st = stRef.current;
             if (performance.now() < st.suppressClickUntil) return;
             if (st.dragging || st.flight || st.activeProp !== 'none') return;
-            st.idleTicks = 0;
+            st.mouseStillSec = 0;
             if (st.isSnoozing) {
               st.isSnoozing = false; st.animPhase = 'stretch'; st.nextPhase = 'idle'; st.frameIdx = 0;
+              st.didFirstBeat = false; scheduleNextBeat(st, 'first');
               return;
             }
             if (st.runningCount === 0 && !st.pending) {
+              cancelIdleShow(st);
               st.animPhase = 'jump'; st.nextPhase = 'idle'; st.frameIdx = 0;
             }
           }
@@ -1251,6 +1424,9 @@ window.__ModuleLoader__.load({
             const st = stRef.current;
             if (performance.now() < st.suppressClickUntil) return;
             if (st.dragging || st.flight || st.runningCount > 0 || st.compacting) return;
+            st.mouseStillSec = 0;
+            st.isSnoozing = false;
+            cancelIdleShow(st);
             st.wantIdleHeadphones = false; setActiveProp(st, 'none');
             st.animPhase = 'ready'; st.nextPhase = 'idle'; st.frameIdx = 0;
           }
@@ -1259,6 +1435,9 @@ window.__ModuleLoader__.load({
             e.preventDefault();
             const st = stRef.current;
             if (st.dragging || st.flight || !hasSprite('rim_duck')) return;
+            st.mouseStillSec = 0;
+            st.isSnoozing = false;
+            cancelIdleShow(st);
             st.animPhase = 'rim_duck';
             st.nextPhase = st.activeProp === 'none' ? desiredBarePhase(st) : propLoopPhase(st.activeProp);
             st.frameIdx = 0;
@@ -1271,6 +1450,7 @@ window.__ModuleLoader__.load({
           hitbox.addEventListener('dblclick', onDoubleClick);
           hitbox.addEventListener('contextmenu', onContextMenu);
           window.addEventListener('mousemove', onWinMouseMove, { passive: true });
+          window.addEventListener('keydown', onWinKeyDown, { passive: true });
           window.addEventListener('blur', onWindowBlur);
 
           function maybeStartCloud(st) {
@@ -1318,20 +1498,72 @@ window.__ModuleLoader__.load({
               && !st.compacting && st.runningCount === 0 && !st.pending && !st.failed && !st.completed
               && !st.isSnoozing && st.activeProp === 'none';
 
+            // True AFK stillness clock (clawd-on-desk pattern: ONLY advances while mouse & keyboard are still!)
+            if (!st.dragging && !st.flight && !st.suspendedWork && !st.compacting && st.runningCount === 0 && !st.pending && !st.failed && !st.completed && !st.isSnoozing) {
+              st.mouseStillSec += dt;
+            }
+            if (pureIdle && st.animPhase === 'idle' && st.nextBeatSec > 0) {
+              st.nextBeatSec -= dt;
+            }
+
             if (pureIdle && (st.animPhase === 'walk_left' || st.animPhase === 'walk_right')) {
               const tm = getTrackMetrics();
               if (tm.visible) {
                 const span = Math.max(1, tm.maxX - tm.minX);
-                const speed = (st.roamState === 'return_home') ? 26 : 33;
+                const speed = (st.roamState === 'scoot_left') ? 38 : (st.roamState === 'return_home') ? 24 : 26;
                 const cur = tm.minX + span * st.relX;
                 const next = clamp(cur + (st.animPhase === 'walk_right' ? speed * dt : -speed * dt), tm.minX, tm.maxX);
+                const prevRel = st.relX;
                 st.relX = (next - tm.minX) / span;
-                if (st.roamState === 'stroll_out' && Math.abs(st.relX - st.strollTargetRel) < 0.025) {
+                const crossedMid = st.midStopRel >= 0 && (
+                  (st.animPhase === 'walk_left' && prevRel >= st.midStopRel && st.relX <= st.midStopRel) ||
+                  (st.animPhase === 'walk_right' && prevRel <= st.midStopRel && st.relX >= st.midStopRel)
+                );
+                if (st.roamState === 'scoot_left' && st.relX <= st.strollTargetRel + 0.015) {
+                  st.relX = st.strollTargetRel;
+                  st.roamState = 'stroll_pause';
+                  const pend = st.pendingIdleShow;
+                  st.pendingIdleShow = '';
+                  st.codingLoops = 0;
+                  st.frameIdx = 0;
+                  if (pend === 'christmas_gift') {
+                    st.animPhase = 'christmas_gift'; st.nextPhase = 'idle';
+                  } else if (pend === 'laptop_coding') {
+                    st.animPhase = 'enter_laptop_coding'; st.nextPhase = 'idle';
+                  } else {
+                    st.animPhase = 'idle'; scheduleNextBeat(st, 'pause');
+                  }
+                } else if (crossedMid) {
+                  // Mid-walk stop: either play an in-place idle animation OR pause quietly right on the spot!
+                  const mode = st.midStopMode;
+                  st.midStopRel = -1;
+                  st.midStopMode = '';
+                  st.roamState = 'stroll_pause';
+                  if (mode === 'show') {
+                    st.didStrollShow = true;
+                    if (!startIdleShow(st, pickIdleShow(st, true))) {
+                      st.animPhase = 'idle'; st.frameIdx = 0; scheduleNextBeat(st, 'pause');
+                    }
+                  } else {
+                    st.animPhase = 'idle'; st.frameIdx = 0; scheduleNextBeat(st, 'pause');
+                  }
+                } else if (st.roamState === 'stroll_out' && Math.abs(st.relX - st.strollTargetRel) < 0.020) {
+                  st.relX = st.strollTargetRel;
+                  st.midStopRel = -1;
+                  st.midStopMode = '';
                   st.roamState = 'stroll_pause'; st.animPhase = 'idle'; st.frameIdx = 0;
-                  st.roamCooldown = 9 + Math.floor(Math.random() * 9);
-                } else if (st.roamState === 'return_home' && st.relX >= 0.992) {
-                  st.relX = 1.0; st.roamState = 'home'; st.animPhase = 'idle'; st.frameIdx = 0;
-                  st.roamCooldown = 11 + Math.floor(Math.random() * 11);
+                  scheduleNextBeat(st, 'pause');
+                } else if (st.roamState === 'return_home' && st.relX >= st.strollTargetRel - 0.015) {
+                  st.midStopRel = -1;
+                  st.midStopMode = '';
+                  if (st.strollTargetRel >= 0.985 || st.relX >= 0.985) {
+                    st.relX = 1.0; st.roamState = 'home'; st.didStrollShow = false; st.animPhase = 'idle'; st.frameIdx = 0;
+                    scheduleNextBeat(st, 'steady');
+                  } else {
+                    // Finished a <= 40% return leg; pause peacefully before continuing home!
+                    st.relX = st.strollTargetRel; st.roamState = 'stroll_pause'; st.animPhase = 'idle'; st.frameIdx = 0;
+                    scheduleNextBeat(st, 'pause');
+                  }
                 }
               }
             }
@@ -1345,6 +1577,9 @@ window.__ModuleLoader__.load({
 
             const ap = st.animPhase;
             const stepMs = (ap === 'jump' && st.forcedJumpFrame >= 0) ? 30
+              : (ap === 'enter_laptop_coding' || ap === 'exit_laptop_coding') ? 95
+              : (ap === 'laptop_coding') ? 105
+              : (ap === 'build_snowman' || ap === 'christmas_gift') ? 135
               : (ap.indexOf('enter_') === 0 || ap.indexOf('exit_') === 0) ? 88
               : (ap === 'juggle') ? 76
               : (ap === 'typing' || ap === 'sweep') ? 94
@@ -1369,46 +1604,40 @@ window.__ModuleLoader__.load({
             }
 
             if (pureIdle && st.animPhase === 'idle') {
-              st.idleTicks++;
-              if (roamEnabled || st.roamState === 'stroll_pause') {
-                st.roamCooldown--;
-                if (st.roamCooldown <= 0) {
-                  if (st.roamState === 'home' && roamEnabled) {
-                    const r = Math.random();
-                    if (r < 0.22 && hasSprite('headphones')) {
-                      st.wantIdleHeadphones = true; st.chillTicks = 48;
-                      reconcile(st, true);
-                    } else if (r < 0.30 && hasSprite('weights')) {
-                      st.animPhase = 'weights'; st.nextPhase = 'idle'; st.frameIdx = 0;
-                      st.roamCooldown = 12 + Math.floor(Math.random() * 10);
-                    } else {
-                      st.strollTargetRel = 0.06 + Math.random() * 0.76;
-                      st.strollHopsLeft = Math.random() < 0.45 ? 1 : 0;
-                      st.roamState = 'stroll_out';
-                      st.animPhase = (st.strollTargetRel < st.relX) ? 'walk_left' : 'walk_right';
-                      st.frameIdx = 0;
+              // Sleep ONLY after 120s (2 full minutes) of real mouse & keyboard stillness (never while user is active!)
+              if (st.mouseStillSec >= 120 && st.roamState === 'home') {
+                st.isSnoozing = true; st.animPhase = 'snooze'; st.frameIdx = 0;
+              } else if (st.mouseStillSec >= 120 && st.roamState === 'stroll_pause') {
+                startShortWalk(st, 1.0, 'return_home', false);
+              } else if (st.nextBeatSec <= 0) {
+                if (st.roamState === 'home') {
+                  // Calm companion beat (every 24-42s): ~65% idle animation, ~35% leisurely 13-40% stroll!
+                  st.didFirstBeat = true;
+                  if (!roamEnabled || Math.random() < 0.65) {
+                    if (!startIdleShow(st, pickIdleShow(st, false))) {
+                      scheduleNextBeat(st, 'steady');
                     }
-                  } else if (st.roamState === 'stroll_pause') {
-                    if (roamEnabled && st.strollHopsLeft > 0) {
-                      st.strollHopsLeft--;
-                      st.strollTargetRel = 0.08 + Math.random() * 0.78;
-                      if (Math.abs(st.strollTargetRel - st.relX) < 0.12) st.strollTargetRel = st.relX > 0.45 ? 0.18 : 0.72;
-                      st.roamState = 'stroll_out';
-                      st.animPhase = (st.strollTargetRel < st.relX) ? 'walk_left' : 'walk_right';
-                      st.frameIdx = 0;
-                    } else {
-                      st.roamState = 'return_home'; st.animPhase = 'walk_right'; st.frameIdx = 0;
+                  } else {
+                    st.didStrollShow = false;
+                    startShortWalk(st, pickShortStrollTarget(st.relX, true), 'stroll_out', true);
+                  }
+                } else if (st.roamState === 'stroll_pause') {
+                  const r = Math.random();
+                  if (!st.didStrollShow && r < 0.42) {
+                    st.didStrollShow = true;
+                    if (!startIdleShow(st, pickIdleShow(st, false))) {
+                      startShortWalk(st, 1.0, 'return_home', false);
                     }
+                  } else {
+                    startShortWalk(st, 1.0, 'return_home', !st.didStrollShow);
                   }
                 }
-              }
-              if (st.idleTicks > 300 && st.roamState === 'home') {
-                st.isSnoozing = true; st.animPhase = 'snooze'; st.frameIdx = 0;
               }
             } else if (st.wantIdleHeadphones && !st.compacting && st.runningCount === 0 && st.animPhase === 'headphones') {
               st.chillTicks--;
               if (st.chillTicks <= 0) {
-                st.wantIdleHeadphones = false; st.roamCooldown = 14;
+                st.wantIdleHeadphones = false;
+                scheduleNextBeat(st, st.relX < 0.985 ? 'pause' : 'steady');
                 reconcile(st, false);
               }
             }
@@ -1434,6 +1663,45 @@ window.__ModuleLoader__.load({
                 setActiveProp(st, 'none'); st.animPhase = 'idle'; st.frameIdx = 0; setChipLift(0);
                 reconcile(st, false);
               }
+            } else if (ap === 'build_snowman' || ap === 'christmas_gift') {
+              setChipLift(0);
+              const n = countOf(ap);
+              activeIdx = Math.min(st.frameIdx, n - 1);
+              grid = frameOf(ap, activeIdx);
+              st.frameIdx++;
+              if (st.frameIdx >= n) {
+                st.animPhase = 'idle'; st.frameIdx = 0;
+                scheduleNextBeat(st, st.roamState === 'stroll_pause' ? 'pause' : 'steady');
+                if (!st.suspendedWork) reconcile(st, false);
+              }
+            } else if (ap === 'enter_laptop_coding') {
+              setChipLift(0);
+              const n = countOf(ap);
+              activeIdx = Math.min(st.frameIdx, n - 1);
+              grid = frameOf(ap, activeIdx);
+              st.frameIdx++;
+              if (st.frameIdx >= n) { st.animPhase = 'laptop_coding'; st.frameIdx = 0; st.codingLoops = 0; }
+            } else if (ap === 'laptop_coding') {
+              setChipLift(0);
+              const n = countOf(ap);
+              activeIdx = st.frameIdx % n;
+              grid = frameOf(ap, activeIdx);
+              st.frameIdx++;
+              if (st.frameIdx >= n) {
+                st.frameIdx = 0; st.codingLoops++;
+                if (st.codingLoops >= 2) { st.animPhase = 'exit_laptop_coding'; st.frameIdx = 0; }
+              }
+            } else if (ap === 'exit_laptop_coding') {
+              setChipLift(0);
+              const n = countOf(ap);
+              activeIdx = Math.min(st.frameIdx, n - 1);
+              grid = frameOf(ap, activeIdx);
+              st.frameIdx++;
+              if (st.frameIdx >= n) {
+                st.animPhase = 'idle'; st.frameIdx = 0;
+                scheduleNextBeat(st, st.roamState === 'stroll_pause' ? 'pause' : 'steady');
+                if (!st.suspendedWork) reconcile(st, false);
+              }
             } else if (ap === 'jump' && st.forcedJumpFrame >= 0) {
               activeIdx = Math.min(st.forcedJumpFrame, countOf('jump') - 1);
               grid = frameOf('jump', activeIdx);
@@ -1452,7 +1720,10 @@ window.__ModuleLoader__.load({
               setChipLift(0);
               const n = countOf('weights');
               grid = frameOf('weights', st.frameIdx); st.frameIdx++;
-              if (st.frameIdx >= n * 2) { st.animPhase = 'idle'; st.frameIdx = 0; }
+              if (st.frameIdx >= n * 2) {
+                st.animPhase = 'idle'; st.frameIdx = 0;
+                scheduleNextBeat(st, st.roamState === 'stroll_pause' ? 'pause' : 'steady');
+              }
             } else if (ap === 'typing') {
               setChipLift(0);
               const n = countOf('typing');
@@ -1506,6 +1777,7 @@ window.__ModuleLoader__.load({
             window.cancelAnimationFrame(rafId);
             detachDragWinListeners();
             window.removeEventListener('mousemove', onWinMouseMove);
+            window.removeEventListener('keydown', onWinKeyDown);
             window.removeEventListener('blur', onWindowBlur);
             hitbox.removeEventListener('pointerdown', onPointerDown);
             hitbox.removeEventListener('lostpointercapture', onPointerCancel);

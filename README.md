@@ -27,7 +27,8 @@
 - **跟着任务实时变身**：
   - 处理任务时掏出迷你笔记本认真敲键盘，完成后收起电脑开心蹦跳
   - 同时跑多个会话时会切换成**三球杂耍**
-  - 清理 / 压缩上下文时会拿出**小扫把**（或耳机）打扫，空闲时偶尔还会戴上耳机听歌摇摆
+  - 清理 / 压缩上下文时会拿出**小扫把**（或耳机）打扫
+  - 待机发呆时还会轮流上演小彩蛋：**原地堆雪人**、**拆圣诞礼盒蹦出迷你小 Clawd**、**空中翻电脑写代码**、戴耳机听歌摇摆或举小哑铃
   - 等待权限审批、提问或报错时，头顶会亮起像素风小状态条提醒你
 - **趣味桌面互动**：支持悬停打招呼、点击小跳、右键扒边探头；把她拖起来松手，还会根据高度和距离触发小跳、降落伞、喷气背包或小翅膀飞回原位。
 
@@ -51,7 +52,7 @@
 
 Bring Claude Code's pixel mascot **Clawd** to **DeepSeek Harness**, **Google Antigravity**, and **ChatGPT Work / Dot**.
 
-Clawd perches neatly along the top-right edge of your input box, opens her mini laptop while tasks run, juggles three balls across concurrent sessions, sweeps during context compaction, grooves with headphones while idle, and returns with playful hops, parachute, jetpack, or wings whenever you drag her around.
+Clawd perches neatly along the top-right edge of your input box, opens her mini laptop while tasks run, juggles three balls across concurrent sessions, sweeps during context compaction, plays playful idle animations (building a snowman in place, unwrapping a Christmas mini-Clawd gift, flipping her laptop to code, grooving with headphones), and returns with hops, parachute, jetpack, or wings whenever you drag her around.
 
 **Quick install:** share this repository URL with your Agent and ask:
 
